@@ -1,6 +1,6 @@
 import { logDebug, logWarn } from "../logger.js";
 import { getLogger } from "../logging.js";
-import { ignoreCiaoCancellationRejection } from "./bonjour-ciao.js";
+import { ignoreCiaoUnhandledRejection } from "./bonjour-ciao.js";
 import { formatBonjourError } from "./bonjour-errors.js";
 import { isTruthyEnvValue } from "./env.js";
 import { registerUnhandledRejectionHandler } from "./unhandled-rejections.js";
@@ -162,7 +162,7 @@ export async function startGatewayBonjourAdvertiser(
   let ciaoCancellationRejectionHandler: (() => void) | undefined;
   if (services.length > 0) {
     ciaoCancellationRejectionHandler = registerUnhandledRejectionHandler(
-      ignoreCiaoCancellationRejection,
+      ignoreCiaoUnhandledRejection,
     );
   }
 
