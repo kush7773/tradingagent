@@ -169,6 +169,8 @@ async function loadCSV(filePath) {
       v: parseInt(v) || 0,
     });
   }
+  // Ensure oldest→newest order regardless of CSV direction
+  candles.sort((a, b) => a.t - b.t);
   return candles;
 }
 
@@ -291,7 +293,7 @@ async function runBacktest(dataFile) {
     const allPOIs = [...fvgs, ...obs];
 
     const currentPrice = bar.c;
-    const nearPOIs = checkProximity(currentPrice, allPOIs, 30);
+    const nearPOIs = checkProximity(currentPrice, allPOIs, 15);
     if (nearPOIs.length === 0) continue;
 
     // ── M5 confirmation — use last 3 M15 bars as proxy ─────────────────────
