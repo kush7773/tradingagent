@@ -260,6 +260,44 @@ string ProcessCommand(string req)
       return "{\"ok\":false,\"retcode\":" + IntegerToString(res.retcode) + "}";
      }
    
+   if(action == "dump_history")
+     {
+      string sym  = JsonExtract(req, "symbol");
+      string tfS  = JsonExtract(req, "timeframe");
+      string cntS = JsonExtract(req, "count");
+      if(sym == "") sym = "XAUUSD";
+      if(tfS == "") tfS = "M15";
+      int cnt = (cntS != "") ? (int)StringToInteger(cntS) : 5000;
+
+      ENUM_TIMEFRAMES tf = ParseTF(tfS);
+      SymbolSelect(sym, true);
+
+      MqlRates rates[];
+      int n = CopyRates(sym, tf, 0, cnt, rates);
+      if(n <= 0)
+        return "{\"ok\":false,\"msg\":\"No data returned. Scroll chart back to load history first.\"}";
+
+      string fname = sym + "_" + tfS + ".csv";
+      int fh = FileOpen(fname, FILE_WRITE|FILE_CSV|FILE_COMMON|FILE_ANSI, ',');
+      if(fh == INVALID_HANDLE)
+        return "{\"ok\":false,\"msg\":\"Cannot open file for writing\"}";
+
+      FileWrite(fh, "time", "open", "high", "low", "close", "volume");
+      for(int i = n-1; i >= 0; i--)
+        {
+         FileWrite(fh,
+            IntegerToString(rates[i].time),
+            DoubleToString(rates[i].open,  5),
+            DoubleToString(rates[i].high,  5),
+            DoubleToString(rates[i].low,   5),
+            DoubleToString(rates[i].close, 5),
+            IntegerToString(rates[i].tick_volume));
+        }
+      FileClose(fh);
+
+      return "{\"ok\":true,\"file\":\"" + fname + "\",\"bars\":" + IntegerToString(n) + "}";
+     }
+
    return "{\"ok\":false,\"msg\":\"unknown action: " + action + "\"}";
   }
 
