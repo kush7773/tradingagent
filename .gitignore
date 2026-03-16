@@ -91,7 +91,6 @@ USER.md
 
 # Agent credentials and memory (NEVER COMMIT)
 /memory/
-workspace/data/secrets.json
 .agent/*.json
 !.agent/workflows/
 /local/
