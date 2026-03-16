@@ -443,9 +443,11 @@ async function heartbeat() {
     }
   }
 
-  // Ensure today's daily entry exists
-  if (!state.daily[ds]) state.daily[ds] = { losses: 0, trades: 0 };
+  // Ensure today's daily entry exists (track start-of-day balance for 5% daily DD limit)
+  if (!state.daily[ds]) state.daily[ds] = { losses: 0, trades: 0, startBal: mt5Balance };
   const today = state.daily[ds];
+  // Backfill startBal if missing (first run after upgrade)
+  if (!today.startBal) today.startBal = mt5Balance;
 
   // ── Check if open trade closed in MT5 ────────────────────────────────────
   if (state.openTrade) {
@@ -688,6 +690,16 @@ async function heartbeat() {
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
+  // FundingPips 5% daily drawdown limit
+  const dailyDD = ((today.startBal - mt5Balance) / today.startBal) * 100;
+  if (dailyDD >= 5) {
+    log(`🛑 FundingPips daily DD limit hit — down ${dailyDD.toFixed(2)}% today (limit 5%)`);
+    notify(
+      `🛑 *Daily DD Limit* | Down ${dailyDD.toFixed(2)}% today | Trading paused until tomorrow`,
+    );
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
   if (today.trades >= CONFIG.maxTradesPerDay) {
     log(`🛑 Daily trade limit reached (${today.trades}) — no new trades today`);
     saveState({ ...state, mitigated: [...mitigated] });
@@ -797,7 +809,7 @@ async function heartbeat() {
   const slPips = Math.abs(limitPrice - smartSL) / CONFIG.pipSize;
   const cappedSLPips = Math.min(50, Math.max(10, slPips));
 
-  const riskAmount = CONFIG.startingBalance * CONFIG.riskPercent; // always $75
+  const riskAmount = mt5Balance * CONFIG.riskPercent; // dynamic — 0.75% of live balance
   const pipValuePerLot = 100 * CONFIG.pipSize;
   const lot = Math.max(
     0.01,
