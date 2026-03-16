@@ -1,0 +1,744 @@
+/**
+ * live_trader.js — Live Trading Heartbeat (backtest_v2 strategy)
+ *
+ * Runs ONE heartbeat cycle of the exact backtest_v2.js strategy against live MT5 data.
+ * Schedule this with Windows Task Scheduler every 7 minutes.
+ *
+ * Architecture:
+ *   - Fetches live M15 candles from MT5 via file bridge (mt5_server.mq5)
+ *   - Runs the identical 7-filter SMC logic from backtest_v2.js
+ *   - Persists all risk state between runs in live_state.json
+ *   - Sends Telegram notifications on every action
+ *
+ * Usage:
+ *   node live_trader.js             — run one heartbeat (normal)
+ *   node live_trader.js --dry-run   — analyse only, no orders placed or modified
+ *   node live_trader.js --reset     — wipe state and start fresh ($10,000 balance)
+ *
+ * Files:
+ *   workspace/data/live_state.json  — persisted risk state
+ *   workspace/data/live_trader.log  — activity log (appended)
+ */
+
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { fileURLToPath } from "url";
+import {
+  CONFIG,
+  getISTMinutes,
+  getSession,
+  getDateStr,
+  formatIST,
+  determineBias,
+  getActiveZones,
+  findDynamicTP,
+  getLimitPrice,
+  zoneKey,
+  updateMitigation,
+  identifyFVGs,
+  identifyOrderBlocks,
+  aggregateCandles,
+} from "./backtest_v2.js";
+import { isNewsBlocked } from "./news_filter.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DATA_DIR = path.join(__dirname, "../../data");
+const STATE_FILE = path.join(DATA_DIR, "live_state.json");
+const LOG_FILE = path.join(DATA_DIR, "live_trader.log");
+const CONFIG_FILE = path.join(DATA_DIR, "live_config.json"); // Claude-approved overrides
+const TRADES_FILE = path.join(DATA_DIR, "live_trades.json"); // trade log for analyzer
+
+// Merge any Claude-approved CONFIG overrides from live_config.json
+try {
+  const overrides = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
+  Object.assign(CONFIG, overrides);
+  console.log("🔧 live_config.json overrides applied:", overrides);
+} catch {
+  /* no overrides file yet — use backtest_v2 defaults */
+}
+
+// ─── MT5 FILE BRIDGE ──────────────────────────────────────────────────────────
+
+const MT5_COMMON =
+  process.env.MT5_COMMON_PATH ||
+  path.join(os.homedir(), "AppData", "Roaming", "MetaQuotes", "Terminal", "Common", "Files");
+
+const CMD_FILE = path.join(MT5_COMMON, "openclaw_cmd.json");
+const RSP_FILE = path.join(MT5_COMMON, "openclaw_rsp.json");
+const POLL_MS = 200;
+const TIMEOUT_MS = 15000;
+
+async function sendMT5(payload) {
+  // Remove stale response
+  try {
+    fs.unlinkSync(RSP_FILE);
+  } catch {
+    /* no stale file */
+  }
+  fs.writeFileSync(CMD_FILE, JSON.stringify(payload), "utf8");
+  return new Promise((resolve, reject) => {
+    const start = Date.now();
+    const iv = setInterval(() => {
+      if (Date.now() - start > TIMEOUT_MS) {
+        clearInterval(iv);
+        try {
+          fs.unlinkSync(CMD_FILE);
+        } catch {}
+        reject(new Error("MT5 timeout — is the EA attached with AutoTrading ON?"));
+        return;
+      }
+      if (fs.existsSync(RSP_FILE)) {
+        clearInterval(iv);
+        try {
+          const raw = fs.readFileSync(RSP_FILE, "utf8");
+          fs.unlinkSync(RSP_FILE);
+          resolve(JSON.parse(raw));
+        } catch (e) {
+          reject(new Error("Bad MT5 response: " + e.message));
+        }
+      }
+    }, POLL_MS);
+  });
+}
+
+// How many M15 candles to fetch:
+//   640 bars = H4 window (640/16 = 40 H4 bars, enough for EMA-20 + buffer)
+//   +100 for M15 analysis window
+const CANDLE_FETCH = 750;
+
+async function getCandles(symbol, tf, count) {
+  const r = await sendMT5({ action: "get_candles", symbol, timeframe: tf, count: String(count) });
+  if (!r.ok) throw new Error("get_candles failed: " + JSON.stringify(r));
+  return r.candles || [];
+}
+
+async function getBalance() {
+  const r = await sendMT5({ action: "balance" });
+  if (!r.ok) throw new Error("balance failed: " + JSON.stringify(r));
+  return { balance: r.balance, equity: r.equity };
+}
+
+async function getPositions() {
+  const r = await sendMT5({ action: "get_open_trades" });
+  if (!r.ok) throw new Error("get_open_trades failed: " + JSON.stringify(r));
+  return r.trades || [];
+}
+
+async function getPendingOrders() {
+  const r = await sendMT5({ action: "get_orders" });
+  if (!r.ok) throw new Error("get_orders failed: " + JSON.stringify(r));
+  return r.orders || [];
+}
+
+async function placeOrder(symbol, type, lot, price, sl, tp) {
+  const r = await sendMT5({
+    action: "place_trade",
+    symbol,
+    type,
+    lot: String(lot),
+    price: String(price),
+    sl: String(sl),
+    tp: String(tp),
+  });
+  if (!r.ok) throw new Error("place_trade failed: " + JSON.stringify(r));
+  return r.ticket;
+}
+
+async function cancelOrder(ticket) {
+  const r = await sendMT5({ action: "cancel_order", ticket: String(ticket) });
+  return r.ok;
+}
+
+async function moveStopLoss(ticket, newSl) {
+  const r = await sendMT5({ action: "move_sl", ticket: String(ticket), sl: String(newSl) });
+  return r.ok;
+}
+
+async function closeTrade(ticket) {
+  const r = await sendMT5({ action: "close_trade", ticket: String(ticket) });
+  return r.ok;
+}
+
+// ─── TELEGRAM ─────────────────────────────────────────────────────────────────
+
+import { execSync } from "child_process";
+
+const TELEGRAM_SCRIPT = path.join(__dirname, "../telegram/telegram_notify.js");
+
+function notify(msg) {
+  // Fire-and-forget — Telegram errors must never crash the trader
+  try {
+    execSync(`node "${TELEGRAM_SCRIPT}" "${msg.replace(/"/g, '\\"')}"`, { timeout: 8000 });
+  } catch {
+    /* silently ignore */
+  }
+}
+
+// ─── LOGGING ──────────────────────────────────────────────────────────────────
+
+function log(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}`;
+  console.log(line);
+  try {
+    fs.appendFileSync(LOG_FILE, line + "\n");
+  } catch {}
+}
+
+// ─── STATE MANAGEMENT ─────────────────────────────────────────────────────────
+
+function defaultState() {
+  return {
+    balance: CONFIG.startingBalance,
+    peakBal: CONFIG.startingBalance,
+    peakBalDate: null,
+    maxDD: 0,
+    accountKilled: false,
+    killSwitchDate: null,
+    currentMonth: null,
+    monthStartBal: CONFIG.startingBalance,
+    monthKilled: false,
+    monthlyKills: [],
+    daily: {}, // "YYYY-MM-DD" → { losses, trades }
+    mitigated: [], // array of zone key strings
+    pendingOrder: null, // { ticket, type, limitPrice, sl, tp, lot, cappedSLPips, session, zoneKeyRef, zoneType, setupBar }
+    openTrade: null, // { ticket, type, entry, sl, tp, lot, cappedSLPips, session, zoneType, entryTime, balanceBefore, beActive }
+    consecLosses: 0,
+  };
+}
+
+function loadState() {
+  if (!fs.existsSync(STATE_FILE)) return defaultState();
+  try {
+    const s = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+    // Convert mitigated array back to Set for use in strategy, then back to array for save
+    return s;
+  } catch {
+    log("⚠️  State file corrupted — starting fresh");
+    return defaultState();
+  }
+}
+
+function saveState(s) {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2), "utf8");
+}
+
+// ─── HELPERS ──────────────────────────────────────────────────────────────────
+
+/** True if the MT5 order/position list contains our tracked ticket. */
+function hasTicket(list, ticket) {
+  return list.some((x) => Number(x.ticket) === Number(ticket));
+}
+
+// ─── MAIN HEARTBEAT ───────────────────────────────────────────────────────────
+
+const DRY_RUN = process.argv.includes("--dry-run");
+const RESET = process.argv.includes("--reset");
+
+async function heartbeat() {
+  log(`\n${"─".repeat(60)}`);
+  log(`Heartbeat START${DRY_RUN ? " [DRY-RUN]" : ""}`);
+
+  // ── Reset command ────────────────────────────────────────────────────────
+  if (RESET) {
+    saveState(defaultState());
+    log("✅ State reset to defaults ($" + CONFIG.startingBalance + ")");
+    return;
+  }
+
+  const state = loadState();
+  const mitigated = new Set(state.mitigated); // work with Set internally
+
+  // ── Fetch live data ───────────────────────────────────────────────────────
+  log("📡 Fetching live candles from MT5...");
+  const rawCandles = await getCandles(CONFIG.symbol, "M15", CANDLE_FETCH);
+
+  // Exclude the last (potentially forming) candle — always work on closed bars only
+  const all = rawCandles.slice(0, -1);
+
+  if (all.length < CONFIG.warmupBars + 40) {
+    log(`⚠️  Not enough candles (${all.length}) — need at least ${CONFIG.warmupBars + 40}`);
+    return;
+  }
+
+  // Current bar = last closed M15 bar
+  const bar = all[all.length - 1];
+  const ds = getDateStr(bar.t);
+  const istNow = getISTMinutes(bar.t);
+  const pastSessionClose = istNow > 1230; // past 20:30 IST
+
+  log(`📅 Current bar: ${formatIST(bar.t)} IST  |  O:${bar.o} H:${bar.h} L:${bar.l} C:${bar.c}`);
+
+  // ── Fetch MT5 live account + positions ────────────────────────────────────
+  const { balance: mt5Balance } = await getBalance();
+  const mt5Positions = await getPositions();
+  const mt5Orders = await getPendingOrders();
+
+  log(
+    `💰 MT5 Balance: $${mt5Balance.toFixed(2)}  |  Open positions: ${mt5Positions.length}  |  Pending orders: ${mt5Orders.length}`,
+  );
+
+  // ── Sync balance from MT5 (source of truth) ───────────────────────────────
+  // We use MT5 balance as ground truth; our state.balance tracks it for risk calcs
+  state.balance = mt5Balance;
+
+  // ── Monthly rollover ──────────────────────────────────────────────────────
+  const mo = ds.slice(0, 7);
+  if (mo !== state.currentMonth) {
+    log(`📅 New month: ${mo}  |  prev balance: $${state.monthStartBal.toFixed(2)}`);
+    state.currentMonth = mo;
+    state.monthStartBal = mt5Balance;
+    state.monthKilled = false;
+  }
+
+  // Check monthly loss threshold
+  if (!state.monthKilled) {
+    const monthDD = ((state.monthStartBal - mt5Balance) / state.monthStartBal) * 100;
+    if (monthDD >= CONFIG.maxMonthlyLossPct) {
+      state.monthKilled = true;
+      if (!state.monthlyKills.includes(mo)) state.monthlyKills.push(mo);
+      log(
+        `🛑 MONTHLY STOP triggered — down ${monthDD.toFixed(1)}% this month. Pausing until ${mo}-01 next month.`,
+      );
+      notify(
+        `🛑 *Monthly Stop* | ${mo} | Down ${monthDD.toFixed(1)}% | Trading paused until next month`,
+      );
+    }
+  }
+
+  // Ensure today's daily entry exists
+  if (!state.daily[ds]) state.daily[ds] = { losses: 0, trades: 0 };
+  const today = state.daily[ds];
+
+  // ── Check if open trade closed in MT5 ────────────────────────────────────
+  if (state.openTrade) {
+    const stillOpen = hasTicket(mt5Positions, state.openTrade.ticket);
+
+    if (!stillOpen) {
+      // Trade closed — calculate result from balance change
+      const pnl = mt5Balance - state.openTrade.balanceBefore;
+      const result = pnl > 1 ? "WIN" : pnl < -1 ? "LOSS" : "BE";
+      const pips =
+        (state.openTrade.type === "buy"
+          ? mt5Balance - state.openTrade.balanceBefore
+          : state.openTrade.balanceBefore - mt5Balance) /
+        (state.openTrade.lot * 100 * CONFIG.pipSize);
+
+      log(
+        `✅ Trade CLOSED | ${state.openTrade.type.toUpperCase()} | ${result} | P&L: $${pnl.toFixed(2)} | pips: ${pips.toFixed(1)}`,
+      );
+
+      // Update peak balance and drawdown
+      if (mt5Balance > state.peakBal) {
+        state.peakBal = mt5Balance;
+        state.peakBalDate = ds;
+      }
+      const dd = ((state.peakBal - mt5Balance) / state.peakBal) * 100;
+      if (dd > state.maxDD) state.maxDD = dd;
+
+      // Kill switch check (all-time peak — mirrors prop firm rule)
+      const trailingDD = ((state.peakBal - mt5Balance) / state.peakBal) * 100;
+      if (!state.accountKilled && trailingDD >= CONFIG.maxAccountDrawdownPct) {
+        state.accountKilled = true;
+        state.killSwitchDate = ds;
+        log(
+          `🚨 KILL SWITCH — trailing DD ${trailingDD.toFixed(2)}% from peak $${state.peakBal.toFixed(2)}`,
+        );
+        notify(`🚨 *KILL SWITCH* | DD ${trailingDD.toFixed(2)}% from peak | All trading HALTED`);
+      }
+
+      // Daily/streak counters
+      if (result === "LOSS") {
+        today.losses++;
+        state.consecLosses++;
+      } else state.consecLosses = 0;
+
+      // Log trade to live_trades.json for trade_analyzer.js
+      try {
+        const tradeLog = fs.existsSync(TRADES_FILE)
+          ? JSON.parse(fs.readFileSync(TRADES_FILE, "utf8"))
+          : [];
+        tradeLog.push({
+          id: tradeLog.length + 1,
+          date: ds,
+          type: state.openTrade.type,
+          result,
+          pnl: pnl.toFixed(2),
+          session: state.openTrade.session,
+          zoneType: state.openTrade.zoneType,
+          entry: state.openTrade.entry,
+          sl: state.openTrade.sl,
+          tp: state.openTrade.tp,
+          lot: state.openTrade.lot,
+          beTriggered: state.openTrade.beActive ? "YES" : "NO",
+          balance: mt5Balance.toFixed(2),
+          closedAt: new Date().toISOString(),
+        });
+        fs.writeFileSync(TRADES_FILE, JSON.stringify(tradeLog, null, 2), "utf8");
+      } catch {
+        /* trade logging must never crash the bot */
+      }
+
+      notify(
+        `📊 *Trade Closed* | ${CONFIG.symbol} ${state.openTrade.type.toUpperCase()} | ` +
+          `${result} | P&L: $${pnl >= 0 ? "+" : ""}${pnl.toFixed(2)} | ` +
+          `Bal: $${mt5Balance.toFixed(2)} | DD: ${trailingDD.toFixed(2)}%`,
+      );
+
+      state.openTrade = null;
+    } else {
+      log(
+        `📈 Open trade: ${state.openTrade.type.toUpperCase()} | ticket #${state.openTrade.ticket} | entry: ${state.openTrade.entry}`,
+      );
+    }
+  }
+
+  // ── Check if pending order filled ────────────────────────────────────────
+  if (state.pendingOrder && !state.openTrade) {
+    const stillPending = hasTicket(mt5Orders, state.pendingOrder.ticket);
+
+    if (!stillPending) {
+      // Order is gone — check if it filled (position exists) or was cancelled
+      // Find matching position by symbol + type + lot
+      const filled = mt5Positions.find(
+        (p) =>
+          p.symbol === CONFIG.symbol &&
+          p.type === state.pendingOrder.type.replace("_limit", "") &&
+          Math.abs(p.lot - state.pendingOrder.lot) < 0.01,
+      );
+
+      if (filled) {
+        log(`✅ Order FILLED | ticket #${filled.ticket} | entry: ${filled.open}`);
+        state.openTrade = {
+          ticket: Number(filled.ticket),
+          type: state.pendingOrder.type.replace("_limit", ""),
+          entry: filled.open,
+          sl: state.pendingOrder.sl,
+          tp: state.pendingOrder.tp,
+          lot: state.pendingOrder.lot,
+          cappedSLPips: state.pendingOrder.cappedSLPips,
+          session: state.pendingOrder.session,
+          zoneType: state.pendingOrder.zoneType,
+          entryTime: bar.t,
+          balanceBefore: mt5Balance,
+          beActive: false,
+        };
+        today.trades++;
+        mitigated.add(state.pendingOrder.zoneKeyRef);
+        notify(
+          `⚡ *Order Filled* | ${CONFIG.symbol} ${state.pendingOrder.type.toUpperCase()} | ` +
+            `Entry: ${filled.open} | SL: ${state.pendingOrder.sl} | TP: ${state.pendingOrder.tp} | ` +
+            `Lot: ${state.pendingOrder.lot} | Session: ${state.pendingOrder.session.toUpperCase()}`,
+        );
+      } else {
+        log(`❌ Pending order #${state.pendingOrder.ticket} cancelled or expired`);
+      }
+      state.pendingOrder = null;
+    } else {
+      log(
+        `⏳ Pending order: ${state.pendingOrder.type.toUpperCase()} @ ${state.pendingOrder.limitPrice} | ticket #${state.pendingOrder.ticket}`,
+      );
+    }
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // STATE 1 — Manage open trade (breakeven + session close)
+  // ═════════════════════════════════════════════════════════════════════════
+  if (state.openTrade) {
+    const trade = state.openTrade;
+
+    // Breakeven: move SL to entry when floating profit >= 2× SL distance
+    if (!trade.beActive) {
+      const pos = mt5Positions.find((p) => Number(p.ticket) === trade.ticket);
+      if (pos) {
+        const floatPips =
+          trade.type === "buy"
+            ? (pos.cur - trade.entry) / CONFIG.pipSize
+            : (trade.entry - pos.cur) / CONFIG.pipSize;
+        if (floatPips >= trade.cappedSLPips * CONFIG.breakevenAt) {
+          log(
+            `🔒 Moving SL to breakeven | entry: ${trade.entry} | float: ${floatPips.toFixed(1)} pips`,
+          );
+          if (!DRY_RUN) {
+            const ok = await moveStopLoss(trade.ticket, trade.entry);
+            if (ok) {
+              trade.sl = trade.entry;
+              trade.beActive = true;
+              notify(
+                `🔒 *Breakeven Set* | ${CONFIG.symbol} ${trade.type.toUpperCase()} | SL moved to ${trade.entry}`,
+              );
+            }
+          } else {
+            trade.sl = trade.entry;
+            trade.beActive = true;
+          }
+        }
+      }
+    }
+
+    // Session end: close trade at 20:30 IST
+    if (pastSessionClose) {
+      log(`🕐 Session end — closing open trade #${trade.ticket}`);
+      if (!DRY_RUN) {
+        const ok = await closeTrade(trade.ticket);
+        if (ok) {
+          notify(
+            `🕐 *Session Close* | ${CONFIG.symbol} ${trade.type.toUpperCase()} | Trade closed at session end`,
+          );
+          state.openTrade = null;
+        }
+      } else {
+        state.openTrade = null;
+      }
+    }
+
+    saveState({ ...state, mitigated: [...mitigated] });
+    log("Heartbeat END (managing open trade)");
+    return;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // STATE 2 — Manage pending order
+  // ═════════════════════════════════════════════════════════════════════════
+  if (state.pendingOrder) {
+    // Cancel at session end
+    if (pastSessionClose) {
+      log(`🕐 Session end — cancelling pending order #${state.pendingOrder.ticket}`);
+      if (!DRY_RUN) await cancelOrder(state.pendingOrder.ticket);
+      state.pendingOrder = null;
+      notify(`🕐 *Order Cancelled* | Session ended before fill`);
+    } else {
+      // Check zone mitigation: if price closed through our zone → cancel
+      const m15Win = all.slice(Math.max(0, all.length - 101));
+      const allFVGs = identifyFVGs(m15Win);
+      const allOBs = identifyOrderBlocks(m15Win);
+      updateMitigation(bar, [...allFVGs, ...allOBs], mitigated);
+
+      if (mitigated.has(state.pendingOrder.zoneKeyRef)) {
+        log(`⚠️  Zone mitigated — cancelling pending order #${state.pendingOrder.ticket}`);
+        if (!DRY_RUN) await cancelOrder(state.pendingOrder.ticket);
+        state.pendingOrder = null;
+        notify(`⚠️ *Order Cancelled* | Zone mitigated before fill`);
+      }
+    }
+
+    saveState({ ...state, mitigated: [...mitigated] });
+    log("Heartbeat END (managing pending order)");
+    return;
+  }
+
+  // ═════════════════════════════════════════════════════════════════════════
+  // STATE 3 — Idle: look for a new setup
+  // ═════════════════════════════════════════════════════════════════════════
+
+  // Kill switch check
+  if (state.accountKilled) {
+    log(`🚨 Account killed (${state.killSwitchDate}) — no new trades`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+
+  // Monthly stop
+  if (state.monthKilled) {
+    log(`🛑 Monthly stop active for ${mo} — no new trades`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+
+  // Daily limits
+  if (today.losses >= CONFIG.maxDailyLosses) {
+    log(`🛑 Daily loss limit reached (${today.losses}) — no new trades today`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  if (today.trades >= CONFIG.maxTradesPerDay) {
+    log(`🛑 Daily trade limit reached (${today.trades}) — no new trades today`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+
+  // Session filter
+  const session = getSession(bar.t);
+  if (session === "offhours") {
+    log(`💤 Off-hours (${formatIST(bar.t)} IST) — no setup scanning`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+
+  log(`🔍 Scanning for setup | Session: ${session.toUpperCase()} | Bar: ${formatIST(bar.t)} IST`);
+
+  // ── Build analysis windows (same slicing as backtest_v2) ─────────────────
+  const i = all.length - 1;
+  const m15Win = all.slice(Math.max(0, i - 100), i + 1);
+  const h1Win = aggregateCandles(all.slice(Math.max(0, i - 320), i + 1), CONFIG.h1BarsNeeded);
+  const h4Win = aggregateCandles(all.slice(Math.max(0, i - 640), i + 1), CONFIG.h4BarsNeeded);
+
+  if (h4Win.length < CONFIG.emaPeriod + 5 || h1Win.length < CONFIG.emaPeriod + 5) {
+    log("⚠️  Not enough H4/H1 bars for EMA — skip");
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+
+  // NEWS FILTER — check for high-impact USD/XAU events within the block window
+  const newsCheck = await isNewsBlocked();
+  if (newsCheck.blocked) {
+    log(`📰 NEWS BLOCK — ${newsCheck.reason}`);
+    notify(`📰 *News Block* | ${newsCheck.reason} | Skipping setup scan`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+
+  // Update mitigation from current bar
+  const allFVGs = identifyFVGs(m15Win);
+  const allOBs = identifyOrderBlocks(m15Win);
+  updateMitigation(bar, [...allFVGs, ...allOBs], mitigated);
+
+  // FILTER 1: Dual HTF bias — H4 AND H1 EMA-20 must agree
+  const h4Bias = determineBias(h4Win);
+  const h1Bias = determineBias(h1Win);
+  if (h4Bias === "unknown" || h1Bias === "unknown" || h4Bias !== h1Bias) {
+    log(`❌ Filter 1 FAIL — HTF bias mismatch: H4=${h4Bias} H1=${h1Bias}`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  const bias = h4Bias;
+  log(`✅ Filter 1 PASS — HTF bias: ${bias.toUpperCase()}`);
+
+  // FILTER 2: M15 EMA must agree with HTF bias
+  const m15Bias = determineBias(m15Win);
+  if (m15Bias !== bias) {
+    log(`❌ Filter 2 FAIL — M15 bias ${m15Bias} ≠ HTF bias ${bias}`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  log(`✅ Filter 2 PASS — M15 bias: ${m15Bias.toUpperCase()}`);
+
+  // FILTER 3: Unmitigated aligned zones exist
+  const activeZones = getActiveZones(m15Win, bias, mitigated);
+  if (activeZones.length === 0) {
+    log(`❌ Filter 3 FAIL — No active unmitigated ${bias} zones`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  log(`✅ Filter 3 PASS — ${activeZones.length} active ${bias} zone(s)`);
+
+  // FILTER 4: Zone rejection — price wicked into zone AND closed back out
+  const rejectedZones = activeZones.filter((z) => {
+    if (bias === "bullish") return bar.l <= z.top && bar.c > z.top;
+    else return bar.h >= z.bottom && bar.c < z.bottom;
+  });
+  if (rejectedZones.length === 0) {
+    log(`❌ Filter 4 FAIL — No zone rejection on current bar`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  log(`✅ Filter 4 PASS — ${rejectedZones.length} zone(s) showed rejection`);
+
+  // FILTER 5: Confirmation bar closes in trade direction
+  if (bias === "bullish" && bar.c <= bar.o) {
+    log(`❌ Filter 5 FAIL — Bar is bearish (close ${bar.c} ≤ open ${bar.o}) during bullish setup`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  if (bias === "bearish" && bar.c >= bar.o) {
+    log(`❌ Filter 5 FAIL — Bar is bullish (close ${bar.c} ≥ open ${bar.o}) during bearish setup`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  log(`✅ Filter 5 PASS — Confirmation bar closes ${bias === "bullish" ? "bullish" : "bearish"}`);
+
+  // All filters passed — select best zone (closest to current price)
+  const poi = rejectedZones.sort((a, b) => {
+    const da = Math.abs(bar.c - getLimitPrice(a, bias));
+    const db = Math.abs(bar.c - getLimitPrice(b, bias));
+    return da - db;
+  })[0];
+
+  const limitPrice = getLimitPrice(poi, bias);
+  const slBuffer = 3 * CONFIG.pipSize;
+  const smartSL = bias === "bullish" ? poi.bottom - slBuffer : poi.top + slBuffer;
+  const slPips = Math.abs(limitPrice - smartSL) / CONFIG.pipSize;
+  const cappedSLPips = Math.min(50, Math.max(10, slPips));
+
+  const riskAmount = CONFIG.startingBalance * CONFIG.riskPercent; // always $75
+  const pipValuePerLot = 100 * CONFIG.pipSize;
+  const lot = Math.max(
+    0.01,
+    Math.round((riskAmount / (cappedSLPips * pipValuePerLot)) * 100) / 100,
+  );
+
+  const sl =
+    bias === "bullish"
+      ? limitPrice - cappedSLPips * CONFIG.pipSize
+      : limitPrice + cappedSLPips * CONFIG.pipSize;
+
+  // Dynamic TP: opposing H1 zone at ≥ 1:2 RR, fallback 1:3 static
+  const dynTP = findDynamicTP(limitPrice, bias, h1Win, cappedSLPips, mitigated);
+  const fixedTP = cappedSLPips * 3 * CONFIG.pipSize;
+  const tp =
+    dynTP !== null ? dynTP : bias === "bullish" ? limitPrice + fixedTP : limitPrice - fixedTP;
+
+  const tpType =
+    dynTP !== null
+      ? `Dynamic H1 (1:${(Math.abs(tp - limitPrice) / (cappedSLPips * CONFIG.pipSize)).toFixed(1)})`
+      : "Fixed 1:3";
+  const orderType = bias === "bullish" ? "buy_limit" : "sell_limit";
+  const zoneLabel = poi.type.includes("ob")
+    ? poi.type.includes("bull")
+      ? "Bull OB"
+      : "Bear OB"
+    : poi.type.includes("bull")
+      ? "Bull FVG"
+      : "Bear FVG";
+
+  log(`\n🎯 SETUP FOUND`);
+  log(`   Direction : ${bias.toUpperCase()}`);
+  log(`   Zone      : ${zoneLabel} [${poi.bottom.toFixed(5)} – ${poi.top.toFixed(5)}]`);
+  log(`   Entry     : ${limitPrice.toFixed(5)} (limit)`);
+  log(`   SL        : ${sl.toFixed(5)} (${cappedSLPips.toFixed(1)} pips)`);
+  log(`   TP        : ${tp.toFixed(5)} — ${tpType}`);
+  log(`   Lot       : ${lot}  |  Risk: $${riskAmount}`);
+  log(`   Session   : ${session.toUpperCase()}`);
+
+  if (DRY_RUN) {
+    log("   [DRY-RUN] — order NOT placed");
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+
+  // Place limit order in MT5
+  const ticket = await placeOrder(CONFIG.symbol, orderType, lot, limitPrice, sl, tp);
+  log(`✅ Limit order placed | ticket #${ticket}`);
+
+  state.pendingOrder = {
+    ticket,
+    type: orderType,
+    limitPrice,
+    sl,
+    tp,
+    lot,
+    cappedSLPips,
+    session,
+    zoneKeyRef: zoneKey(poi),
+    zoneType: poi.type,
+    setupBar: bar.t,
+  };
+
+  notify(
+    `⏳ *Limit Order Set* | ${CONFIG.symbol} ${orderType.toUpperCase()} | ` +
+      `Entry: ${limitPrice.toFixed(5)} | SL: ${sl.toFixed(5)} | TP: ${tp.toFixed(5)} | ` +
+      `Lot: ${lot} | Zone: ${zoneLabel} | Session: ${session.toUpperCase()} | TP Type: ${tpType}`,
+  );
+
+  saveState({ ...state, mitigated: [...mitigated] });
+  log("Heartbeat END");
+}
+
+// ─── ENTRY POINT ──────────────────────────────────────────────────────────────
+
+heartbeat().catch((err) => {
+  log(`❌ FATAL: ${err.message}`);
+  console.error(err);
+  process.exit(1);
+});
