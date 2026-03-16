@@ -690,10 +690,10 @@ async function heartbeat() {
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
-  // FundingPips 5% daily drawdown limit
+  // FundingPips daily drawdown limit (4% — 1% buffer below their 5% limit)
   const dailyDD = ((today.startBal - mt5Balance) / today.startBal) * 100;
-  if (dailyDD >= 5) {
-    log(`🛑 FundingPips daily DD limit hit — down ${dailyDD.toFixed(2)}% today (limit 5%)`);
+  if (dailyDD >= 4) {
+    log(`🛑 Daily DD limit hit — down ${dailyDD.toFixed(2)}% today (limit 4%)`);
     notify(
       `🛑 *Daily DD Limit* | Down ${dailyDD.toFixed(2)}% today | Trading paused until tomorrow`,
     );
