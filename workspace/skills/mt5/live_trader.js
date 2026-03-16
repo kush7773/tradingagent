@@ -21,6 +21,7 @@
  */
 
 import fs from "fs";
+import https from "https";
 import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -48,6 +49,16 @@ const STATE_FILE = path.join(DATA_DIR, "live_state.json");
 const LOG_FILE = path.join(DATA_DIR, "live_trader.log");
 const CONFIG_FILE = path.join(DATA_DIR, "live_config.json"); // Claude-approved overrides
 const TRADES_FILE = path.join(DATA_DIR, "live_trades.json"); // trade log for analyzer
+const SECRETS_FILE = path.join(DATA_DIR, "secrets.json"); // API keys
+
+// Load Anthropic API key from secrets.json
+let ANTHROPIC_API_KEY = "";
+try {
+  const secrets = JSON.parse(fs.readFileSync(SECRETS_FILE, "utf8"));
+  ANTHROPIC_API_KEY = secrets.ANTHROPIC_API_KEY || "";
+} catch {
+  /* no secrets file — Claude confirmation will be skipped */
+}
 
 // Merge any Claude-approved CONFIG overrides from live_config.json
 try {
@@ -229,6 +240,125 @@ function saveState(s) {
 /** True if the MT5 order/position list contains our tracked ticket. */
 function hasTicket(list, ticket) {
   return list.some((x) => Number(x.ticket) === Number(ticket));
+}
+
+// ─── CLAUDE TRADE CONFIRMATION ────────────────────────────────────────────────
+
+/**
+ * Asks Claude to confirm or reject a trade setup before placing the order.
+ * Returns { approved: true } or { approved: false, reason: string }
+ * Falls OPEN — if API unavailable, trade proceeds without confirmation.
+ */
+async function askClaudeConfirmation(setup, state) {
+  if (!ANTHROPIC_API_KEY) {
+    log("⚠️  No ANTHROPIC_API_KEY — skipping Claude confirmation, proceeding with trade");
+    return { approved: true };
+  }
+
+  // Load recent trade history for context
+  let recentTrades = [];
+  try {
+    const all = JSON.parse(fs.readFileSync(TRADES_FILE, "utf8"));
+    recentTrades = all.slice(-10); // last 10 trades
+  } catch {
+    /* no trades yet */
+  }
+
+  const recentSummary =
+    recentTrades.length === 0
+      ? "No live trades yet."
+      : recentTrades
+          .map(
+            (t) =>
+              `  ${t.date} ${t.type.toUpperCase()} ${t.zoneType} [${t.session}] → ${t.result} $${t.pnl}`,
+          )
+          .join("\n");
+
+  const trailingDD =
+    state.peakBal > 0
+      ? (((state.peakBal - setup.balance) / state.peakBal) * 100).toFixed(2)
+      : "0.00";
+
+  const prompt = `You are a risk manager for an SMC/ICT automated trading bot on XAUUSD M15.
+
+A trade setup has passed all 7 strategy filters. Decide if it should be taken.
+
+SETUP DETAILS:
+- Direction: ${setup.bias.toUpperCase()}
+- Zone type: ${setup.zoneLabel}
+- Zone range: ${setup.zoneBottom.toFixed(2)} – ${setup.zoneTop.toFixed(2)}
+- Entry (limit): ${setup.limitPrice.toFixed(2)}
+- Stop Loss: ${setup.sl.toFixed(2)} (${setup.cappedSLPips.toFixed(1)} pips)
+- Take Profit: ${setup.tp.toFixed(2)} — ${setup.tpType}
+- Session: ${setup.session.toUpperCase()}
+- ATR (14): ${setup.atr.toFixed(2)}
+- Risk: $${setup.riskAmount} (${((setup.riskAmount / setup.balance) * 100).toFixed(2)}% of balance)
+
+ACCOUNT STATE:
+- Balance: $${setup.balance.toFixed(2)}
+- Peak balance: $${state.peakBal.toFixed(2)}
+- Trailing drawdown: ${trailingDD}%
+- Consecutive losses: ${state.consecLosses}
+- Trades today: ${setup.tradesToday}
+
+LAST 10 TRADES:
+${recentSummary}
+
+RULES:
+- Only reject if there is a strong specific reason (high consecutive losses, extreme drawdown, unusually wide SL vs ATR, session mismatch)
+- Do NOT reject just because markets are uncertain — the 7 filters already handle that
+- Bias toward approval — the strategy is backtested and profitable
+
+Respond in this EXACT format (no other text):
+DECISION: YES or NO
+REASON: one sentence`;
+
+  return new Promise((resolve) => {
+    const body = JSON.stringify({
+      model: "claude-sonnet-4-6",
+      max_tokens: 100,
+      messages: [{ role: "user", content: prompt }],
+    });
+
+    const req = https.request(
+      {
+        hostname: "api.anthropic.com",
+        path: "/v1/messages",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": ANTHROPIC_API_KEY,
+          "anthropic-version": "2023-06-01",
+          "Content-Length": Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        let d = "";
+        res.on("data", (c) => (d += c));
+        res.on("end", () => {
+          try {
+            const r = JSON.parse(d);
+            const text = r.content?.[0]?.text || "";
+            const decisionMatch = text.match(/DECISION:\s*(YES|NO)/i);
+            const reasonMatch = text.match(/REASON:\s*(.+)/i);
+            const decision = decisionMatch?.[1]?.toUpperCase();
+            const reason = reasonMatch?.[1]?.trim() || "No reason given";
+            log(`🤖 Claude says: ${decision} — ${reason}`);
+            resolve({ approved: decision === "YES", reason });
+          } catch {
+            log("⚠️  Claude response parse error — proceeding with trade");
+            resolve({ approved: true });
+          }
+        });
+      },
+    );
+    req.on("error", (err) => {
+      log(`⚠️  Claude API error (${err.message}) — proceeding with trade`);
+      resolve({ approved: true });
+    });
+    req.write(body);
+    req.end();
+  });
 }
 
 // ─── MAIN HEARTBEAT ───────────────────────────────────────────────────────────
@@ -706,6 +836,39 @@ async function heartbeat() {
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
+
+  // ── Claude confirmation ───────────────────────────────────────────────────
+  // Calculate ATR for context (simple average of last 14 bar ranges)
+  const atr = m15Win.slice(-14).reduce((s, c) => s + (c.h - c.l), 0) / 14;
+  const confirmation = await askClaudeConfirmation(
+    {
+      bias,
+      zoneLabel,
+      zoneBottom: poi.bottom,
+      zoneTop: poi.top,
+      limitPrice,
+      sl,
+      tp,
+      cappedSLPips,
+      tpType,
+      session,
+      atr,
+      riskAmount,
+      balance: mt5Balance,
+      tradesToday: today.trades,
+    },
+    state,
+  );
+
+  if (!confirmation.approved) {
+    log(`🤖 Claude REJECTED trade — ${confirmation.reason}`);
+    notify(
+      `🤖 *Claude Rejected Trade* | ${zoneLabel} ${bias.toUpperCase()} | ${confirmation.reason}`,
+    );
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  log(`🤖 Claude APPROVED trade — ${confirmation.reason}`);
 
   // Place limit order in MT5
   const ticket = await placeOrder(CONFIG.symbol, orderType, lot, limitPrice, sl, tp);
