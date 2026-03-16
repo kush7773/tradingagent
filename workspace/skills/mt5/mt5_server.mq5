@@ -62,26 +62,40 @@ ENUM_TIMEFRAMES ParseTF(string tf)
 
 string CandlesToJson(string symbol, ENUM_TIMEFRAMES tf, int count)
   {
-   //--- Read directly from the chart's own live buffer (NULL / PERIOD_CURRENT).
-   //    This reflects the same data you see on screen, bypassing the global
-   //    terminal history store that CopyRates uses (which can be stale on demo).
-   //    EA MUST be attached to a XAUUSD M15 chart for this to work.
-   int avail = iBars(NULL, PERIOD_CURRENT);
-   int n     = MathMin(count, avail);
+   MqlRates rates[];
+   int n = 0;
+
+   //--- Try chart's own live buffer first: CopyRates(NULL,0,...) reads from the
+   //    chart's internal data series (same data visible on screen), not the global
+   //    terminal history store which can be stale on MetaQuotes demo accounts.
+   int chartBars = iBars(NULL, PERIOD_CURRENT);
+   Print("OpenClaw debug: iBars=", chartBars, " chart=", _Symbol, "/", EnumToString(_Period));
+
+   if(chartBars > 10)
+      n = CopyRates(NULL, 0, 0, MathMin(count, chartBars), rates);
+
+   if(n <= 0)
+     {
+      //--- Fallback: read from terminal history store (may be stale)
+      n = CopyRates(symbol, tf, 0, count, rates);
+      Print("OpenClaw debug: fallback CopyRates n=", n);
+     }
+
    if(n <= 0) return "[]";
 
+   Print("OpenClaw debug: n=", n, " newest_t=", rates[0].time, " oldest_t=", rates[n-1].time);
+
+   //--- rates[0]=newest, rates[n-1]=oldest → output oldest first
    string j = "[";
-   for(int i = n-1; i >= 0; i--)   // oldest first → newest last
+   for(int i = n-1; i >= 0; i--)
      {
-      datetime t = iTime(NULL, PERIOD_CURRENT, i);
-      if(t == 0) break;
       if(i < n-1) j += ",";
-      j += "{\"t\":" + IntegerToString((long)t)
-         + ",\"o\":" + DoubleToString(iOpen  (NULL, PERIOD_CURRENT, i), 5)
-         + ",\"h\":" + DoubleToString(iHigh  (NULL, PERIOD_CURRENT, i), 5)
-         + ",\"l\":" + DoubleToString(iLow   (NULL, PERIOD_CURRENT, i), 5)
-         + ",\"c\":" + DoubleToString(iClose (NULL, PERIOD_CURRENT, i), 5)
-         + ",\"v\":" + IntegerToString((long)iVolume(NULL, PERIOD_CURRENT, i))
+      j += "{\"t\":" + IntegerToString(rates[i].time)
+         + ",\"o\":" + DoubleToString(rates[i].open,  5)
+         + ",\"h\":" + DoubleToString(rates[i].high,  5)
+         + ",\"l\":" + DoubleToString(rates[i].low,   5)
+         + ",\"c\":" + DoubleToString(rates[i].close, 5)
+         + ",\"v\":" + IntegerToString(rates[i].tick_volume)
          + "}";
      }
    return j + "]";
