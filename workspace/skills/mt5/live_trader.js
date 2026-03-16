@@ -118,10 +118,54 @@ async function sendMT5(payload) {
 //   +100 for M15 analysis window
 const CANDLE_FETCH = 750;
 
+// MT5 data is considered stale if the latest bar is older than this
+const STALE_THRESHOLD_MS = 2 * 60 * 60 * 1000; // 2 hours
+
 async function getCandles(symbol, tf, count) {
   const r = await sendMT5({ action: "get_candles", symbol, timeframe: tf, count: String(count) });
   if (!r.ok) throw new Error("get_candles failed: " + JSON.stringify(r));
   return r.candles || [];
+}
+
+// Fallback: fetch XAUUSD M15 candles from Yahoo Finance (no API key needed)
+async function fetchYahooCandles(count) {
+  return new Promise((resolve, reject) => {
+    const options = {
+      hostname: "query1.finance.yahoo.com",
+      path: "/v8/finance/chart/XAUUSD%3DX?interval=15m&range=10d",
+      headers: { "User-Agent": "Mozilla/5.0" },
+    };
+    const req = https.get(options, (res) => {
+      let data = "";
+      res.on("data", (chunk) => (data += chunk));
+      res.on("end", () => {
+        try {
+          const json = JSON.parse(data);
+          const result = json.chart.result[0];
+          const ts = result.timestamp;
+          const q = result.indicators.quote[0];
+          const candles = ts
+            .map((t, i) => ({
+              t,
+              o: q.open[i],
+              h: q.high[i],
+              l: q.low[i],
+              c: q.close[i],
+              v: q.volume[i] || 0,
+            }))
+            .filter((c) => c.o != null && c.h != null && c.l != null && c.c != null);
+          resolve(candles.slice(-count));
+        } catch (e) {
+          reject(new Error("Yahoo Finance parse error: " + e.message));
+        }
+      });
+    });
+    req.on("error", reject);
+    req.setTimeout(10000, () => {
+      req.destroy();
+      reject(new Error("Yahoo Finance timeout"));
+    });
+  });
 }
 
 async function getBalance() {
@@ -388,7 +432,33 @@ async function heartbeat() {
 
   // ── Fetch live data ───────────────────────────────────────────────────────
   log("📡 Fetching live candles from MT5...");
-  const rawCandles = await getCandles(CONFIG.symbol, "M15", CANDLE_FETCH);
+  let rawCandles = await getCandles(CONFIG.symbol, "M15", CANDLE_FETCH);
+  let candleSource = "MT5";
+
+  // Staleness check: if latest bar is older than 2 hours, MT5 history is frozen.
+  // Fall back to Yahoo Finance for candle data; MT5 is still used for execution.
+  const latestTs = rawCandles.length > 0 ? rawCandles[rawCandles.length - 1].t : 0;
+  const dataAgeMs = Date.now() - latestTs * 1000;
+  if (dataAgeMs > STALE_THRESHOLD_MS) {
+    log(
+      `⚠️  MT5 candle data is ${(dataAgeMs / 3_600_000).toFixed(1)}h old (last bar: ${formatIST(latestTs)} IST) — MT5 history not synced`,
+    );
+    log("📡 Falling back to Yahoo Finance for XAUUSD M15 candles...");
+    try {
+      rawCandles = await fetchYahooCandles(CANDLE_FETCH);
+      candleSource = "Yahoo";
+      log(
+        `✅ Yahoo Finance: ${rawCandles.length} bars loaded (latest: ${formatIST(rawCandles[rawCandles.length - 1].t)} IST)`,
+      );
+    } catch (e) {
+      log(`❌ Yahoo Finance fallback failed: ${e.message} — aborting heartbeat`);
+      return;
+    }
+  } else {
+    log(`✅ MT5 candle data is fresh (${(dataAgeMs / 60_000).toFixed(0)} min old)`);
+  }
+
+  log(`📊 Candle source: ${candleSource}`);
 
   // Exclude the last (potentially forming) candle — always work on closed bars only
   const all = rawCandles.slice(0, -1);
