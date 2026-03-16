@@ -816,26 +816,16 @@ async function heartbeat() {
     Math.round((riskAmount / (cappedSLPips * pipValuePerLot)) * 100) / 100,
   );
 
-  // Spread buffer: 10 pips added to SL (prevent premature stop out) and TP (capture full profit)
-  const spreadBufferPips = 10;
-  const spreadBuffer = spreadBufferPips * CONFIG.pipSize;
-
   const sl =
     bias === "bullish"
-      ? limitPrice - cappedSLPips * CONFIG.pipSize - spreadBuffer
-      : limitPrice + cappedSLPips * CONFIG.pipSize + spreadBuffer;
+      ? limitPrice - cappedSLPips * CONFIG.pipSize
+      : limitPrice + cappedSLPips * CONFIG.pipSize;
 
   // Dynamic TP: opposing H1 zone at ≥ 1:2 RR, fallback 1:3 static
   const dynTP = findDynamicTP(limitPrice, bias, h1Win, cappedSLPips, mitigated);
   const fixedTP = cappedSLPips * 3 * CONFIG.pipSize;
   const tp =
-    dynTP !== null
-      ? bias === "bullish"
-        ? dynTP + spreadBuffer
-        : dynTP - spreadBuffer
-      : bias === "bullish"
-        ? limitPrice + fixedTP + spreadBuffer
-        : limitPrice - fixedTP - spreadBuffer;
+    dynTP !== null ? dynTP : bias === "bullish" ? limitPrice + fixedTP : limitPrice - fixedTP;
 
   const tpType =
     dynTP !== null
