@@ -63,13 +63,19 @@ ENUM_TIMEFRAMES ParseTF(string tf)
 string CandlesToJson(string symbol, ENUM_TIMEFRAMES tf, int count)
   {
    MqlRates rates[];
-   int n = CopyRates(symbol, tf, 0, count, rates);
+   //--- Time-based CopyRates: forces MT5 to download bars from server
+   //    by datetime range rather than cached position index.
+   int periodSec = PeriodSeconds(tf);
+   datetime to_time   = TimeCurrent() + periodSec;          // include forming bar
+   datetime from_time = to_time - (long)count * periodSec;  // look back count bars
+   int n = CopyRates(symbol, tf, from_time, to_time, rates);
    if(n <= 0) return "[]";
-   
+   //--- Time-based CopyRates returns oldest→newest (rates[0]=oldest, rates[n-1]=newest)
+   //--- Loop oldest→newest so JSON output is [oldest, ..., newest] (same as before)
    string j = "[";
-   for(int i = n-1; i >= 0; i--)
+   for(int i = 0; i < n; i++)
      {
-      if(i < n-1) j += ",";
+      if(i > 0) j += ",";
       j += "{\"t\":" + IntegerToString(rates[i].time)
          + ",\"o\":" + DoubleToString(rates[i].open,  5)
          + ",\"h\":" + DoubleToString(rates[i].high,  5)
