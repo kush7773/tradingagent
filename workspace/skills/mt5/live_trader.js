@@ -62,7 +62,7 @@ try {
 
 const MT5_COMMON =
   process.env.MT5_COMMON_PATH ||
-  path.join(os.homedir(), "AppData", "Roaming", "MetaQuotes", "Terminal", "Common", "Files");
+  "C:\\Users\\Administrator\\AppData\\Roaming\\MetaQuotes\\Terminal\\Common\\Files";
 
 const CMD_FILE = path.join(MT5_COMMON, "openclaw_cmd.json");
 const RSP_FILE = path.join(MT5_COMMON, "openclaw_rsp.json");
