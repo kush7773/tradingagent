@@ -62,26 +62,26 @@ ENUM_TIMEFRAMES ParseTF(string tf)
 
 string CandlesToJson(string symbol, ENUM_TIMEFRAMES tf, int count)
   {
-   MqlRates rates[];
-   //--- Time-based CopyRates: forces MT5 to download bars from server
-   //    by datetime range rather than cached position index.
-   int periodSec = PeriodSeconds(tf);
-   datetime to_time   = TimeCurrent() + periodSec;          // include forming bar
-   datetime from_time = to_time - (long)count * periodSec;  // look back count bars
-   int n = CopyRates(symbol, tf, from_time, to_time, rates);
+   //--- Read directly from the chart's own live buffer (NULL / PERIOD_CURRENT).
+   //    This reflects the same data you see on screen, bypassing the global
+   //    terminal history store that CopyRates uses (which can be stale on demo).
+   //    EA MUST be attached to a XAUUSD M15 chart for this to work.
+   int avail = iBars(NULL, PERIOD_CURRENT);
+   int n     = MathMin(count, avail);
    if(n <= 0) return "[]";
-   //--- Time-based CopyRates returns oldest→newest (rates[0]=oldest, rates[n-1]=newest)
-   //--- Loop oldest→newest so JSON output is [oldest, ..., newest] (same as before)
+
    string j = "[";
-   for(int i = 0; i < n; i++)
+   for(int i = n-1; i >= 0; i--)   // oldest first → newest last
      {
-      if(i > 0) j += ",";
-      j += "{\"t\":" + IntegerToString(rates[i].time)
-         + ",\"o\":" + DoubleToString(rates[i].open,  5)
-         + ",\"h\":" + DoubleToString(rates[i].high,  5)
-         + ",\"l\":" + DoubleToString(rates[i].low,   5)
-         + ",\"c\":" + DoubleToString(rates[i].close, 5)
-         + ",\"v\":" + IntegerToString(rates[i].tick_volume)
+      datetime t = iTime(NULL, PERIOD_CURRENT, i);
+      if(t == 0) break;
+      if(i < n-1) j += ",";
+      j += "{\"t\":" + IntegerToString((long)t)
+         + ",\"o\":" + DoubleToString(iOpen  (NULL, PERIOD_CURRENT, i), 5)
+         + ",\"h\":" + DoubleToString(iHigh  (NULL, PERIOD_CURRENT, i), 5)
+         + ",\"l\":" + DoubleToString(iLow   (NULL, PERIOD_CURRENT, i), 5)
+         + ",\"c\":" + DoubleToString(iClose (NULL, PERIOD_CURRENT, i), 5)
+         + ",\"v\":" + IntegerToString((long)iVolume(NULL, PERIOD_CURRENT, i))
          + "}";
      }
    return j + "]";
