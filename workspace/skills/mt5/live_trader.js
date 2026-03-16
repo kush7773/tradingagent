@@ -344,6 +344,12 @@ REASON: one sentence`;
             const decision = decisionMatch?.[1]?.toUpperCase();
             const reason = reasonMatch?.[1]?.trim() || "No reason given";
             log(`🤖 Claude says: ${decision} — ${reason}`);
+            // Unrecognised response (e.g. no credits, API error) — fail open
+            if (decision !== "YES" && decision !== "NO") {
+              log("⚠️  Claude response unrecognised — failing open, proceeding with trade");
+              resolve({ approved: true });
+              return;
+            }
             resolve({ approved: decision === "YES", reason });
           } catch {
             log("⚠️  Claude response parse error — proceeding with trade");
