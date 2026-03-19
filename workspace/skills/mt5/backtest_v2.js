@@ -41,6 +41,8 @@ import { fileURLToPath } from "url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, "../../data");
 
+const VERSION = "backtest_v2";
+
 // ─── CONFIG ──────────────────────────────────────────────────────────────────
 const CONFIG = {
   symbol: "XAUUSD",
@@ -1055,84 +1057,63 @@ function writeTrades(trades, outFile) {
 }
 
 function writeExcelCSV(trades, outFile) {
+  // 19 columns as requested
   const headers = [
     "Trade #",
-    "Result",
     "Buy/Sell",
-    "Zone Type",
     "Entry Time (IST)",
-    "Entry Price",
     "Entry Lot",
     "Entry Session",
     "Risk ($)",
     "Risk (%)",
     "SL @ Entry",
-    "SL Pips",
     "Target @ Entry",
-    "TP Type",
-    "Planned RR",
-    "BE Triggered",
     "Exit Time (IST)",
-    "Exit Price",
-    "Exit Pips",
+    "Exit Price (AI/Strategy Decision)",
     "Exit Session",
-    "Exit Reason",
     "PnL ($)",
     "PnL (%)",
     "Duration (hrs)",
-    "Achieved RR",
-    "Balance After",
-    "DD from Peak (%)",
-    "Consec Losses",
+    "RR Ratio",
+    "Balance After Trade",
+    "Pair",
+    "Code Version",
   ];
 
   const rows = trades.map((t) => {
     const entryIST = t.entryTime ? formatIST(t.entryTime) : t.date + " --:--";
     const exitIST = t.exitTime ? formatIST(t.exitTime) : t.date + " --:--";
     const exitSess = t.exitSession || "unknown";
-    // TP type: if planned RR is NOT close to 3.0, it was a dynamic H1 zone target
-    const pRR = parseFloat(t.plannedRR ?? "3.00");
-    const tpType = Math.abs(pRR - 3.0) < 0.05 ? "Fixed 1:3" : `Dynamic H1 (1:${pRR})`;
-    // Zone type: make human-readable
-    const zt = t.zoneType ?? "unknown";
-    const zoneLabel = zt.includes("ob")
-      ? zt.includes("bull")
-        ? "Bull OB"
-        : "Bear OB"
-      : zt.includes("bull")
-        ? "Bull FVG"
-        : zt.includes("bear")
-          ? "Bear FVG"
-          : zt;
+
+    // Exit price label includes exit reason so it's clear how the trade was closed
+    const exitPriceLabel = `${t.closePrice} (${t.reason || "unknown"})`;
+
+    // RR ratio: achieved actual RR (negative = loss, e.g. -1.00 for full SL)
+    const rrRatio = t.achievedRR ?? "0.00";
+
+    // PnL % — as a clean percentage string e.g. "0.75%" or "-0.75%"
+    const pnlPctStr = t.pnlPct ? `${parseFloat(t.pnlPct).toFixed(2)}%` : "0.00%";
+
     return [
       t.id,
-      t.result || "",
       t.type.toUpperCase(),
-      zoneLabel,
       entryIST,
-      t.entry,
       t.lot,
       (t.session || "unknown").toUpperCase(),
       t.riskDollar ?? "75.00",
-      t.riskPct ?? "0.75",
+      `${t.riskPct ?? "0.75"}%`,
       t.sl,
-      t.slPipsActual ?? "",
       t.tp,
-      tpType,
-      t.plannedRR ?? "3.00",
-      t.beTriggered ?? "NO",
       exitIST,
-      t.closePrice,
-      t.pips ?? "",
+      exitPriceLabel,
       exitSess.toUpperCase(),
-      t.reason || "",
       t.pnl,
-      t.pnlPct ?? "0.0000",
+      pnlPctStr,
       t.durationHrs ?? "0.00",
-      t.achievedRR ?? "0.00",
+      rrRatio,
       t.balance,
-      t.drawdownPct ?? "0.00",
-      t.consecLossesAtClose ?? 0,
+      CONFIG.symbol,
+      VERSION,
     ].join(",");
   });
 

@@ -26,7 +26,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { runBacktest, CONFIG } from "./backtest_v2.js";
+import { runBacktest, writeExcelCSV, CONFIG } from "./backtest_v2.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, "../../data");
@@ -66,8 +66,8 @@ async function main() {
   console.log("═══════════════════════════════════════════════════════════════════");
 
   const results = [];
-  let combinedBalance = CONFIG.startingBalance;
-  let combinedPeak = CONFIG.startingBalance;
+  const allTrades = []; // collects every trade across all years for per-trade Excel
+  let globalTradeId = 1; // continuous trade numbering across years
 
   for (const year of years) {
     const csvFile = path.join(dataDir, `XAUUSD_M15_${year}.csv`);
@@ -83,6 +83,12 @@ async function main() {
     process.stdout.write(`\n📊 ${year}: loading...`);
     const { trades, balance, maxDD, sessionStats, accountKilled, killSwitchDate, monthlyKills } =
       await runBacktest(csvFile, 15);
+
+    // Each year resets to $10,000 — balance column shows per-year balance.
+    // Global trade ID is sequential across all years for easy filtering.
+    for (const t of trades) {
+      allTrades.push({ ...t, id: globalTradeId++ });
+    }
 
     const startBal = CONFIG.startingBalance;
     const wins = trades.filter((t) => t.result === "WIN").length;
@@ -315,10 +321,14 @@ async function main() {
   const excelOut = path.join(DATA_DIR, "BACKTEST_MULTIYEAR_EXCEL.csv");
   fs.writeFileSync(excelOut, [excelHeaders.join(","), ...excelRows].join("\n"), "utf8");
 
-  // Per-year trade Excel CSVs
+  // Per-trade Excel — all trades across all years, 19 columns
+  const allTradesOut = path.join(DATA_DIR, "BACKTEST_ALL_TRADES.csv");
+  writeExcelCSV(allTrades, allTradesOut);
+
   console.log("═══════════════════════════════════════════════════════════════════");
   console.log(`📁 Summary JSON : ${jsonOut}`);
-  console.log(`📊 Excel CSV    : ${excelOut}  ← open in Excel`);
+  console.log(`📊 Year Summary : ${excelOut}  ← open in Excel`);
+  console.log(`📋 All Trades   : ${allTradesOut}  ← every trade, 19 columns`);
   console.log("═══════════════════════════════════════════════════════════════════\n");
 }
 
