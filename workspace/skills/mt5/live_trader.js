@@ -22,7 +22,6 @@
 
 import fs from "fs";
 import https from "https";
-import os from "os";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
@@ -176,14 +175,26 @@ async function closeTrade(ticket) {
 
 // ─── TELEGRAM ─────────────────────────────────────────────────────────────────
 
-import { execSync } from "child_process";
-
-const TELEGRAM_SCRIPT = path.join(__dirname, "../telegram/telegram_notify.js");
+const TG_BOT_TOKEN =
+  process.env.TELEGRAM_BOT_TOKEN || "8061191257:AAE32UIlpj_R76WjvQVpIZgPzTDN1NiNCZI";
+const TG_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "1098155402";
 
 function notify(msg) {
+  // Direct HTTPS call — avoids shell escaping issues with $, backticks, special chars
   // Fire-and-forget — Telegram errors must never crash the trader
   try {
-    execSync(`node "${TELEGRAM_SCRIPT}" "${msg.replace(/"/g, '\\"')}"`, { timeout: 8000 });
+    const body = JSON.stringify({ chat_id: TG_CHAT_ID, text: msg, parse_mode: "Markdown" });
+    const req = https.request({
+      hostname: "api.telegram.org",
+      path: `/bot${TG_BOT_TOKEN}/sendMessage`,
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+    });
+    req.on("error", () => {
+      /* silently ignore */
+    });
+    req.write(body);
+    req.end();
   } catch {
     /* silently ignore */
   }
@@ -814,6 +825,16 @@ async function heartbeat() {
   }
   log(`✅ Filter 5 PASS — Confirmation bar closes ${bias === "bullish" ? "bullish" : "bearish"}`);
 
+  // FILTER 6: ATR(14) ≥ 10 pips — skip low-volatility chop where zones fail
+  const atr = m15Win.slice(-14).reduce((s, c) => s + (c.h - c.l), 0) / 14;
+  const atrPips = atr / CONFIG.pipSize;
+  if (atrPips < 10) {
+    log(`❌ Filter 6 FAIL — ATR ${atrPips.toFixed(1)} pips < 10 pip minimum (low volatility)`);
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+  log(`✅ Filter 6 PASS — ATR ${atrPips.toFixed(1)} pips`);
+
   // All filters passed — select best zone (closest to current price)
   const poi = rejectedZones.sort((a, b) => {
     const da = Math.abs(bar.c - getLimitPrice(a, bias));
@@ -874,8 +895,6 @@ async function heartbeat() {
   }
 
   // ── Claude confirmation ───────────────────────────────────────────────────
-  // Calculate ATR for context (simple average of last 14 bar ranges)
-  const atr = m15Win.slice(-14).reduce((s, c) => s + (c.h - c.l), 0) / 14;
   const confirmation = await askClaudeConfirmation(
     {
       bias,
