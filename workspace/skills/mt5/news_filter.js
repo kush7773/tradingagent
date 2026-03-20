@@ -21,17 +21,30 @@ const BLOCK_MINUTES_BEFORE = 15; // block 15 min before event
 const BLOCK_MINUTES_AFTER = 15; // block 15 min after event
 const WATCHED_CURRENCIES = ["USD", "XAU"];
 
-function fetchJSON(url) {
+function fetchJSON(url, redirects = 3) {
   return new Promise((resolve, reject) => {
     https
-      .get(url, { headers: { "User-Agent": "Mozilla/5.0" } }, (res) => {
+      .get(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; OpenClaw/1.0)" } }, (res) => {
+        // Follow redirects
+        if (
+          (res.statusCode === 301 || res.statusCode === 302) &&
+          res.headers.location &&
+          redirects > 0
+        ) {
+          resolve(fetchJSON(res.headers.location, redirects - 1));
+          return;
+        }
         let data = "";
         res.on("data", (c) => (data += c));
         res.on("end", () => {
           try {
             resolve(JSON.parse(data));
           } catch {
-            reject(new Error("Failed to parse calendar JSON"));
+            reject(
+              new Error(
+                `Calendar API returned non-JSON (status ${res.statusCode}) — likely rate-limited`,
+              ),
+            );
           }
         });
       })

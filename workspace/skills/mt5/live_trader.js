@@ -1255,9 +1255,9 @@ async function heartbeat() {
   // Use CONFIG.minSLPips / CONFIG.maxSLPips so live_config.json overrides apply
   const cappedSLPips = Math.min(CONFIG.maxSLPips, Math.max(CONFIG.minSLPips, slPips));
 
-  // Risk fixed at 0.75% of STARTING balance (same as backtest) so lot size
-  // stays consistent and doesn't balloon on a large demo account balance
-  const riskAmount = CONFIG.startingBalance * CONFIG.riskPercent;
+  // Risk = riskPercent % of live MT5 balance (scales with account size)
+  // e.g. $100k × 0.75% = $750 risk per trade
+  const riskAmount = mt5Balance * CONFIG.riskPercent;
   const pipValuePerLot = 100 * CONFIG.pipSize;
   const lot = Math.max(
     0.01,
