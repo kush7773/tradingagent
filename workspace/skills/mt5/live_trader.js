@@ -432,6 +432,264 @@ CONFIDENCE: HIGH, MEDIUM, or LOW`;
 
 const DRY_RUN = process.argv.includes("--dry-run");
 const RESET = process.argv.includes("--reset");
+const MANAGE_ONLY = process.argv.includes("--manage-only");
+
+// ─── FAST TRADE MANAGER (every 1 min) ────────────────────────────────────────
+// Handles two jobs without a full candle fetch or signal scan:
+//   1. Open trade  → breakeven check + session close
+//   2. Pending order → price-proximity Claude check + session cancel
+// Completes in < 3 seconds.
+
+// How many pips from limit price triggers a Claude proximity re-check
+const NEAR_ENTRY_PIPS = 5;
+
+/** Fetch current bid price using 2 candles — cheap single MT5 call. */
+async function getLivePrice(symbol) {
+  const r = await sendMT5({ action: "get_candles", symbol, timeframe: "M1", count: "2" });
+  if (!r.ok) throw new Error("getLivePrice failed: " + JSON.stringify(r));
+  return r.bid; // EA always returns current bid alongside candles
+}
+
+/**
+ * Ask Claude whether to still take a pending trade now that price is close.
+ * Returns { proceed: true } or { proceed: false, reason: string }.
+ * Falls OPEN — if API unavailable the order stays.
+ */
+async function askClaudeProximityCheck(order, currentPrice, state) {
+  if (!ANTHROPIC_API_KEY) return { proceed: true };
+
+  const pipsAway = Math.abs(currentPrice - order.limitPrice) / CONFIG.pipSize;
+
+  // Load recent trades for context
+  let recentSummary = "No live trades yet.";
+  try {
+    const all = JSON.parse(fs.readFileSync(TRADES_FILE, "utf8"));
+    const recent = all.slice(-10);
+    if (recent.length > 0) {
+      recentSummary = recent
+        .map(
+          (t) =>
+            `  ${t.date} ${t.type.toUpperCase()} ${t.zoneType} [${t.session}] → ${t.result} $${t.pnl}`,
+        )
+        .join("\n");
+    }
+  } catch {
+    /* no history */
+  }
+
+  const prompt = `You are the AI BRAIN of an autonomous XAUUSD trading bot.
+
+A limit order was placed after passing all 7 filters + Claude approval. Price is NOW ${pipsAway.toFixed(1)} pips away from the entry — the order is about to fill.
+
+PENDING ORDER:
+- Direction: ${order.type.replace("_limit", "").toUpperCase()}
+- Entry (limit): ${order.limitPrice}
+- Stop Loss: ${order.sl} (${order.cappedSLPips?.toFixed(1)} pips)
+- Take Profit: ${order.tp}
+- Zone type: ${order.zoneType}
+- Session: ${order.session?.toUpperCase()}
+
+ACCOUNT STATE:
+- Balance: $${state.balance?.toFixed(2)}
+- Consecutive losses: ${state.consecLosses}
+
+RECENT TRADES:
+${recentSummary}
+
+Should the bot KEEP this order (price is entering the zone as expected) or CANCEL it (conditions have changed)?
+- KEEP if zone is still valid and no extreme news / volatility spike
+- CANCEL if you see a clear reason the setup is invalidated
+
+Respond in EXACT format:
+DECISION: KEEP or CANCEL
+REASON: one sentence`;
+
+  return new Promise((resolve) => {
+    const body = JSON.stringify({
+      model: "claude-sonnet-4-6",
+      max_tokens: 80,
+      messages: [{ role: "user", content: prompt }],
+    });
+    const req = https.request(
+      {
+        hostname: "api.anthropic.com",
+        path: "/v1/messages",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": ANTHROPIC_API_KEY,
+          "anthropic-version": "2023-06-01",
+          "Content-Length": Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        let d = "";
+        res.on("data", (c) => (d += c));
+        res.on("end", () => {
+          try {
+            const r = JSON.parse(d);
+            const text = r.content?.[0]?.text || "";
+            const dec = text.match(/DECISION:\s*(KEEP|CANCEL)/i)?.[1]?.toUpperCase();
+            const reason = text.match(/REASON:\s*(.+)/i)?.[1]?.trim() || "No reason";
+            log(`🤖 [proximity] Claude says: ${dec} — ${reason}`);
+            if (dec === "CANCEL") {
+              resolve({ proceed: false, reason });
+            } else {
+              resolve({ proceed: true, reason });
+            }
+          } catch {
+            log("⚠️  [proximity] Claude parse error — keeping order");
+            resolve({ proceed: true });
+          }
+        });
+      },
+    );
+    req.on("error", () => {
+      log("⚠️  [proximity] Claude API error — keeping order");
+      resolve({ proceed: true });
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
+async function manageOnly() {
+  const state = loadState();
+  const nowIST = getISTMinutes(Math.floor(Date.now() / 1000));
+
+  if (!state.openTrade && !state.pendingOrder) {
+    log("--manage-only: nothing to manage");
+    return;
+  }
+
+  const { balance: mt5Balance } = await getBalance();
+  state.balance = mt5Balance;
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // OPEN TRADE — breakeven + session close
+  // ══════════════════════════════════════════════════════════════════════════
+  if (state.openTrade) {
+    const trade = state.openTrade;
+    const mt5Positions = await getPositions();
+    const stillOpen = hasTicket(mt5Positions, trade.ticket);
+
+    if (!stillOpen) {
+      log(`--manage-only: trade #${trade.ticket} closed — next full heartbeat will record it`);
+      // Don't wipe state here — let heartbeat handle P&L accounting properly
+      return;
+    }
+
+    const pos = mt5Positions.find((p) => Number(p.ticket) === trade.ticket);
+    if (pos) {
+      // ── Breakeven ──────────────────────────────────────────────────────
+      if (!trade.beActive) {
+        const floatPips =
+          trade.type === "buy"
+            ? (pos.cur - trade.entry) / CONFIG.pipSize
+            : (trade.entry - pos.cur) / CONFIG.pipSize;
+
+        if (floatPips >= trade.cappedSLPips * CONFIG.breakevenAt) {
+          log(`🔒 [manage-only] Breakeven triggered | float: ${floatPips.toFixed(1)} pips`);
+          if (!DRY_RUN) {
+            const ok = await moveStopLoss(trade.ticket, trade.entry);
+            if (ok) {
+              trade.sl = trade.entry;
+              trade.beActive = true;
+              notify(
+                `🔒 *Breakeven Set* | ${CONFIG.symbol} ${trade.type.toUpperCase()} | SL → ${trade.entry}`,
+              );
+              saveState({ ...state, mitigated: state.mitigated });
+            }
+          } else {
+            trade.sl = trade.entry;
+            trade.beActive = true;
+            saveState({ ...state, mitigated: state.mitigated });
+          }
+        }
+      }
+
+      // ── Session close ──────────────────────────────────────────────────
+      if (nowIST > 1230) {
+        log(`🕐 [manage-only] Session end — closing trade #${trade.ticket}`);
+        if (!DRY_RUN) {
+          const ok = await closeTrade(trade.ticket);
+          if (ok) {
+            notify(
+              `🕐 *Session Close* | ${CONFIG.symbol} ${trade.type.toUpperCase()} | Closed at session end`,
+            );
+            state.openTrade = null;
+            saveState({ ...state, mitigated: state.mitigated });
+          }
+        } else {
+          state.openTrade = null;
+          saveState({ ...state, mitigated: state.mitigated });
+        }
+      }
+    }
+    return;
+  }
+
+  // ══════════════════════════════════════════════════════════════════════════
+  // PENDING ORDER — proximity Claude check + session cancel
+  // ══════════════════════════════════════════════════════════════════════════
+  if (state.pendingOrder) {
+    const order = state.pendingOrder;
+
+    // ── Session cancel ─────────────────────────────────────────────────────
+    if (nowIST > 1230) {
+      log(`🕐 [manage-only] Session end — cancelling pending order #${order.ticket}`);
+      if (!DRY_RUN) await cancelOrder(order.ticket);
+      state.pendingOrder = null;
+      notify(`🕐 *Order Cancelled* | Session ended before fill`);
+      saveState({ ...state, mitigated: state.mitigated });
+      return;
+    }
+
+    // ── Price proximity: Claude re-check ───────────────────────────────────
+    // Only fire once per order (claudeNearChecked flag), avoid repeated calls
+    if (!order.claudeNearChecked) {
+      let currentBid;
+      try {
+        currentBid = await getLivePrice(CONFIG.symbol);
+      } catch (e) {
+        log(`⚠️  [manage-only] Could not fetch live price: ${e.message}`);
+        return;
+      }
+
+      const pipsAway = Math.abs(currentBid - order.limitPrice) / CONFIG.pipSize;
+      log(
+        `[manage-only] Pending order: limit=${order.limitPrice} bid=${currentBid} away=${pipsAway.toFixed(1)} pips`,
+      );
+
+      if (pipsAway <= NEAR_ENTRY_PIPS) {
+        log(`⚡ [manage-only] Price within ${NEAR_ENTRY_PIPS} pips of entry — asking Claude`);
+        const result = await askClaudeProximityCheck(order, currentBid, state);
+
+        if (!result.proceed) {
+          log(`🚫 [manage-only] Claude says CANCEL: ${result.reason}`);
+          if (!DRY_RUN) await cancelOrder(order.ticket);
+          state.pendingOrder = null;
+          notify(
+            `🚫 *Order Cancelled by AI* | ${CONFIG.symbol} ${order.type.replace("_limit", "").toUpperCase()}\n` +
+              `Price was ${pipsAway.toFixed(1)} pips from entry\n` +
+              `_Reason: ${result.reason}_`,
+          );
+          saveState({ ...state, mitigated: state.mitigated });
+        } else {
+          log(`✅ [manage-only] Claude confirms KEEP: ${result.reason}`);
+          // Mark so we don't re-ask every minute
+          order.claudeNearChecked = true;
+          notify(
+            `⚡ *Entry Imminent* | ${CONFIG.symbol} ${order.type.replace("_limit", "").toUpperCase()}\n` +
+              `Price ${pipsAway.toFixed(1)} pips from entry | AI confirmed ✅\n` +
+              `_${result.reason}_`,
+          );
+          saveState({ ...state, mitigated: state.mitigated });
+        }
+      }
+    }
+  }
+}
 
 async function heartbeat() {
   log(`\n${"─".repeat(60)}`);
@@ -1072,8 +1330,15 @@ async function heartbeat() {
 
 // ─── ENTRY POINT ──────────────────────────────────────────────────────────────
 
-heartbeat().catch((err) => {
-  log(`❌ FATAL: ${err.message}`);
-  console.error(err);
-  process.exit(1);
-});
+if (MANAGE_ONLY) {
+  manageOnly().catch((err) => {
+    log(`❌ [manage-only] FATAL: ${err.message}`);
+    process.exit(1);
+  });
+} else {
+  heartbeat().catch((err) => {
+    log(`❌ FATAL: ${err.message}`);
+    console.error(err);
+    process.exit(1);
+  });
+}
