@@ -1341,6 +1341,10 @@ async function heartbeat() {
   const ticket = await placeOrder(CONFIG.symbol, orderType, lot, limitPrice, sl, tp);
   log(`✅ Limit order placed | ticket #${ticket}`);
 
+  // Mark zone as mitigated immediately so the bot never re-enters the same zone
+  // even if this order gets cancelled (session end, Claude veto, etc.)
+  mitigated.add(zoneKey(poi));
+
   state.pendingOrder = {
     ticket,
     type: orderType,
