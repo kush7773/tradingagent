@@ -50,6 +50,7 @@ const STATE_FILE = path.join(DATA_DIR, "live_state.json");
 const LOG_FILE = path.join(DATA_DIR, "live_trader.log");
 const CONFIG_FILE = path.join(DATA_DIR, "live_config.json"); // Claude-approved overrides
 const TRADES_FILE = path.join(DATA_DIR, "live_trades.json"); // trade log for analyzer
+const TRADES_CSV = path.join(DATA_DIR, "LIVE_TRADES.csv"); // Excel-ready per-trade log
 const SECRETS_FILE = path.join(DATA_DIR, "secrets.json"); // API keys
 
 // Load Anthropic API key from secrets.json
@@ -600,6 +601,66 @@ async function heartbeat() {
         fs.writeFileSync(TRADES_FILE, JSON.stringify(tradeLog, null, 2), "utf8");
       } catch {
         /* trade logging must never crash the bot */
+      }
+
+      // Append to LIVE_TRADES.csv — same 19-column format as backtest Excel export
+      try {
+        const tradeId = (() => {
+          try {
+            return JSON.parse(fs.readFileSync(TRADES_FILE, "utf8")).length;
+          } catch {
+            return 1;
+          }
+        })();
+        const entryIST = state.openTrade.entryTime
+          ? formatIST(state.openTrade.entryTime)
+          : ds + " --:--";
+        const exitIST = formatIST(bar.t);
+        const exitSess = getSession(bar.t);
+        const riskDollar = (state.openTrade.balanceBefore * CONFIG.riskPercent).toFixed(2);
+        const riskPct = (CONFIG.riskPercent * 100).toFixed(2) + "%";
+        const pnlPct = ((pnl / state.openTrade.balanceBefore) * 100).toFixed(2) + "%";
+        const durationHrs = state.openTrade.entryTime
+          ? ((bar.t - state.openTrade.entryTime) / 3600).toFixed(2)
+          : "0.00";
+        // Exit price estimated from pnl (MT5 doesn't send it back via balance diff)
+        const exitPrice =
+          state.openTrade.type === "buy"
+            ? (state.openTrade.entry + pips * CONFIG.pipSize).toFixed(5)
+            : (state.openTrade.entry - pips * CONFIG.pipSize).toFixed(5);
+        const rrRatio =
+          state.openTrade.cappedSLPips > 0
+            ? (pips / state.openTrade.cappedSLPips).toFixed(2)
+            : "0.00";
+        const csvRow = [
+          tradeId,
+          state.openTrade.type.toUpperCase(),
+          entryIST,
+          state.openTrade.lot,
+          (state.openTrade.session || "unknown").toUpperCase(),
+          riskDollar,
+          riskPct,
+          state.openTrade.sl,
+          state.openTrade.tp,
+          exitIST,
+          `${exitPrice} (${result})`,
+          (exitSess || "unknown").toUpperCase(),
+          pnl.toFixed(2),
+          pnlPct,
+          durationHrs,
+          rrRatio,
+          mt5Balance.toFixed(2),
+          CONFIG.symbol,
+          "live_v1",
+        ].join(",");
+        const csvHeader =
+          "Trade #,Buy/Sell,Entry Time (IST),Entry Lot,Entry Session,Risk ($),Risk (%),SL @ Entry,Target @ Entry,Exit Time (IST),Exit Price (Result),Exit Session,PnL ($),PnL (%),Duration (hrs),RR Ratio,Balance After Trade,Pair,Code Version";
+        if (!fs.existsSync(TRADES_CSV)) {
+          fs.writeFileSync(TRADES_CSV, csvHeader + "\n", "utf8");
+        }
+        fs.appendFileSync(TRADES_CSV, csvRow + "\n", "utf8");
+      } catch {
+        /* CSV logging must never crash the bot */
       }
 
       notify(
