@@ -12,6 +12,7 @@
  * Import: import { isNewsBlocked } from './news_filter.js'
  */
 
+import fs from "fs";
 import https from "https";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -20,6 +21,29 @@ const CALENDAR_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
 const BLOCK_MINUTES_BEFORE = 15; // block 15 min before event
 const BLOCK_MINUTES_AFTER = 15; // block 15 min after event
 const WATCHED_CURRENCIES = ["USD", "XAU"];
+
+// Cache calendar data for 1 hour to avoid ForexFactory 429 rate limits
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CACHE_FILE = path.join(__dirname, "../../data/news_cache.json");
+const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+
+function loadCache() {
+  try {
+    const c = JSON.parse(fs.readFileSync(CACHE_FILE, "utf8"));
+    if (Date.now() - c.fetchedAt < CACHE_TTL_MS) return c.events;
+  } catch {
+    /* no cache or expired */
+  }
+  return null;
+}
+
+function saveCache(events) {
+  try {
+    fs.writeFileSync(CACHE_FILE, JSON.stringify({ fetchedAt: Date.now(), events }), "utf8");
+  } catch {
+    /* non-critical */
+  }
+}
 
 function fetchJSON(url, redirects = 3) {
   return new Promise((resolve, reject) => {
@@ -61,7 +85,14 @@ function fetchJSON(url, redirects = 3) {
  */
 export async function isNewsBlocked() {
   try {
-    const events = await fetchJSON(CALENDAR_URL);
+    // Use cached data if fresh (avoids 429 rate-limit from calling every 7 min)
+    const cached = loadCache();
+    const events =
+      cached ??
+      (await fetchJSON(CALENDAR_URL).then((e) => {
+        saveCache(e);
+        return e;
+      }));
     const now = Date.now();
 
     for (const ev of events) {
