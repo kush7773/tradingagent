@@ -68,6 +68,8 @@ const CONFIG = {
   h4BarsNeeded: 16, // M15 bars per H4 candle
   h1BarsNeeded: 4, // M15 bars per H1 candle
   minFVGPips: 3, // minimum FVG gap size in pips
+  minSLPips: 10, // floor for SL cap (raise to filter tiny zones)
+  maxSLPips: 50, // ceiling for SL cap
   bosLookback: 20, // M15 bars to look back for BOS
   proximityPips: 30, // pips proximity to zone for limit placement
   emaPeriod: 20, // EMA period for bias determination
@@ -816,8 +818,8 @@ async function runBacktest(dataFile, srcMinutes) {
     const slBuffer = 3 * CONFIG.pipSize;
     const smartSL = bias === "bullish" ? poi.bottom - slBuffer : poi.top + slBuffer;
     const slPips = Math.abs(limitPrice - smartSL) / CONFIG.pipSize;
-    // Cap SL between 10 and 50 pips for sensible lot sizing
-    const cappedSLPips = Math.min(50, Math.max(10, slPips));
+    // Cap SL between minSLPips and maxSLPips — configurable via live_config.json
+    const cappedSLPips = Math.min(CONFIG.maxSLPips, Math.max(CONFIG.minSLPips, slPips));
 
     // Fixed-initial-balance risk: always 0.75% of STARTING balance (never shrinks on drawdown)
     const riskAmount = CONFIG.startingBalance * CONFIG.riskPercent; // always $75
