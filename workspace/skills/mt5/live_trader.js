@@ -82,37 +82,68 @@ const RSP_FILE = path.join(MT5_COMMON, "openclaw_rsp.json");
 const POLL_MS = 200;
 const TIMEOUT_MS = 15000;
 
-async function sendMT5(payload) {
-  // Remove stale response
-  try {
-    fs.unlinkSync(RSP_FILE);
-  } catch {
-    /* no stale file */
+// Lock file prevents heartbeat + manage-only from talking to MT5 simultaneously
+const LOCK_FILE = path.join(MT5_COMMON, "openclaw_lock");
+const LOCK_WAIT_MS = 8000; // wait up to 8s for lock to release
+
+async function acquireLock() {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  while (Date.now() < deadline) {
+    try {
+      // Atomic exclusive create — fails if file already exists
+      fs.writeFileSync(LOCK_FILE, String(process.pid), { flag: "wx" });
+      return true;
+    } catch {
+      await new Promise((r) => setTimeout(r, 200));
+    }
   }
-  fs.writeFileSync(CMD_FILE, JSON.stringify(payload), "utf8");
-  return new Promise((resolve, reject) => {
-    const start = Date.now();
-    const iv = setInterval(() => {
-      if (Date.now() - start > TIMEOUT_MS) {
-        clearInterval(iv);
-        try {
-          fs.unlinkSync(CMD_FILE);
-        } catch {}
-        reject(new Error("MT5 timeout — is the EA attached with AutoTrading ON?"));
-        return;
-      }
-      if (fs.existsSync(RSP_FILE)) {
-        clearInterval(iv);
-        try {
-          const raw = fs.readFileSync(RSP_FILE, "utf8");
-          fs.unlinkSync(RSP_FILE);
-          resolve(JSON.parse(raw));
-        } catch (e) {
-          reject(new Error("Bad MT5 response: " + e.message));
+  // Lock held too long (crashed process?) — steal it
+  try {
+    fs.writeFileSync(LOCK_FILE, String(process.pid), "utf8");
+  } catch {}
+  return true;
+}
+
+function releaseLock() {
+  try {
+    fs.unlinkSync(LOCK_FILE);
+  } catch {}
+}
+
+async function sendMT5(payload) {
+  await acquireLock();
+  try {
+    // Remove stale response
+    try {
+      fs.unlinkSync(RSP_FILE);
+    } catch {}
+    fs.writeFileSync(CMD_FILE, JSON.stringify(payload), "utf8");
+    return await new Promise((resolve, reject) => {
+      const start = Date.now();
+      const iv = setInterval(() => {
+        if (Date.now() - start > TIMEOUT_MS) {
+          clearInterval(iv);
+          try {
+            fs.unlinkSync(CMD_FILE);
+          } catch {}
+          reject(new Error("MT5 timeout — is the EA attached with AutoTrading ON?"));
+          return;
         }
-      }
-    }, POLL_MS);
-  });
+        if (fs.existsSync(RSP_FILE)) {
+          clearInterval(iv);
+          try {
+            const raw = fs.readFileSync(RSP_FILE, "utf8");
+            fs.unlinkSync(RSP_FILE);
+            resolve(JSON.parse(raw));
+          } catch (e) {
+            reject(new Error("Bad MT5 response: " + e.message));
+          }
+        }
+      }, POLL_MS);
+    });
+  } finally {
+    releaseLock();
+  }
 }
 
 // How many M15 candles to fetch:
