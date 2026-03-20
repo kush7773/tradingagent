@@ -1252,9 +1252,12 @@ async function heartbeat() {
   const slBuffer = 3 * CONFIG.pipSize;
   const smartSL = bias === "bullish" ? poi.bottom - slBuffer : poi.top + slBuffer;
   const slPips = Math.abs(limitPrice - smartSL) / CONFIG.pipSize;
-  const cappedSLPips = Math.min(50, Math.max(10, slPips));
+  // Use CONFIG.minSLPips / CONFIG.maxSLPips so live_config.json overrides apply
+  const cappedSLPips = Math.min(CONFIG.maxSLPips, Math.max(CONFIG.minSLPips, slPips));
 
-  const riskAmount = mt5Balance * CONFIG.riskPercent; // dynamic — 0.75% of live balance
+  // Risk fixed at 0.75% of STARTING balance (same as backtest) so lot size
+  // stays consistent and doesn't balloon on a large demo account balance
+  const riskAmount = CONFIG.startingBalance * CONFIG.riskPercent;
   const pipValuePerLot = 100 * CONFIG.pipSize;
   const lot = Math.max(
     0.01,
@@ -1267,8 +1270,9 @@ async function heartbeat() {
       : limitPrice + cappedSLPips * CONFIG.pipSize;
 
   // Dynamic TP: opposing H1 zone at ≥ 1:2 RR, fallback 1:3 static
+  // fixedTP: SL distance × 3 in price units (cappedSLPips × pipSize gives price distance)
   const dynTP = findDynamicTP(limitPrice, bias, h1Win, cappedSLPips, mitigated);
-  const fixedTP = cappedSLPips * 3 * CONFIG.pipSize;
+  const fixedTP = cappedSLPips * CONFIG.pipSize * 3;
   const tp =
     dynTP !== null ? dynTP : bias === "bullish" ? limitPrice + fixedTP : limitPrice - fixedTP;
 
