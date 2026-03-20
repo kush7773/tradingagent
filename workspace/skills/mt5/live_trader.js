@@ -1223,18 +1223,12 @@ async function heartbeat() {
   }
   log(`✅ Filter 4 PASS — ${rejectedZones.length} zone(s) showed rejection`);
 
-  // FILTER 5: Confirmation bar closes in trade direction
-  if (bias === "bullish" && bar.c <= bar.o) {
-    log(`❌ Filter 5 FAIL — Bar is bearish (close ${bar.c} ≤ open ${bar.o}) during bullish setup`);
-    saveState({ ...state, mitigated: [...mitigated] });
-    return;
-  }
-  if (bias === "bearish" && bar.c >= bar.o) {
-    log(`❌ Filter 5 FAIL — Bar is bullish (close ${bar.c} ≥ open ${bar.o}) during bearish setup`);
-    saveState({ ...state, mitigated: [...mitigated] });
-    return;
-  }
-  log(`✅ Filter 5 PASS — Confirmation bar closes ${bias === "bullish" ? "bullish" : "bearish"}`);
+  // FILTER 5: Removed for limit order strategy.
+  // SELL LIMITs fill when price moves UP to the zone — a bullish bar heading
+  // toward the zone is what triggers the fill. Requiring a bearish bar here
+  // blocks valid entries when price is already approaching. Filter 4 (zone
+  // rejection: wick in + close out) already confirms directional bias.
+  log(`✅ Filter 5 PASS — limit order strategy (zone rejection in Filter 4 confirms direction)`);
 
   // FILTER 6: ATR(14) ≥ 10 pips — skip low-volatility chop where zones fail
   // Uses proper True Range ATR (same as backtest_v2) including gap detection
