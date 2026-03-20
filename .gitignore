@@ -92,9 +92,7 @@ USER.md
 # Agent credentials and memory (NEVER COMMIT)
 /memory/
 .agent/*.json
-workspace/data/secrets.json
-**/.env
-**/.env.*
+
 !.agent/workflows/
 /local/
 package-lock.json
