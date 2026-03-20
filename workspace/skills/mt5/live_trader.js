@@ -737,11 +737,17 @@ async function heartbeat() {
 
   // Current bar = last closed M15 bar
   const bar = all[all.length - 1];
-  const ds = getDateStr(bar.t);
-  const istNow = getISTMinutes(bar.t);
+  // Use real wall-clock time for session detection — bar.t is in broker timezone
+  // (UTC+2) which makes IST appear 2 hours ahead of reality. We still use bar.t
+  // for candle-based calculations (price, indicators) since that's the correct epoch.
+  const realNowTs = Math.floor(Date.now() / 1000);
+  const ds = getDateStr(realNowTs);
+  const istNow = getISTMinutes(realNowTs);
   const pastSessionClose = istNow > 1230; // past 20:30 IST
 
-  log(`📅 Current bar: ${formatIST(bar.t)} IST  |  O:${bar.o} H:${bar.h} L:${bar.l} C:${bar.c}`);
+  log(
+    `📅 Current bar: ${formatIST(bar.t)} IST (broker)  |  Real IST: ${formatIST(realNowTs)}  |  O:${bar.o} H:${bar.h} L:${bar.l} C:${bar.c}`,
+  );
 
   // ── Fetch MT5 live account + positions ────────────────────────────────────
   const { balance: mt5Balance } = await getBalance();
@@ -1110,9 +1116,9 @@ async function heartbeat() {
   }
 
   // Session filter
-  const session = getSession(bar.t);
+  const session = getSession(realNowTs);
   if (session === "offhours") {
-    log(`💤 Off-hours (${formatIST(bar.t)} IST) — no setup scanning`);
+    log(`💤 Off-hours (${formatIST(realNowTs)} IST) — no setup scanning`);
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
