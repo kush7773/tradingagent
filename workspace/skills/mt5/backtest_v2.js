@@ -72,6 +72,7 @@ const CONFIG = {
   proximityPips: 30, // pips proximity to zone for limit placement
   emaPeriod: 20, // EMA period for bias determination
   requireSweep: false, // liquidity sweep filter — disabled (too rare on M15 data)
+  sweepLookback: 10, // bars to look back for liquidity sweep
 };
 
 // ─── IST / SESSION ────────────────────────────────────────────────────────────

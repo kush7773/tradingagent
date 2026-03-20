@@ -20,6 +20,7 @@
  *   workspace/data/live_trader.log  — activity log (appended)
  */
 
+import { execFileSync } from "child_process";
 import fs from "fs";
 import https from "https";
 import path from "path";
@@ -39,6 +40,7 @@ import {
   identifyFVGs,
   identifyOrderBlocks,
   aggregateCandles,
+  calculateATR,
 } from "./backtest_v2.js";
 import { isNewsBlocked } from "./news_filter.js";
 
@@ -173,28 +175,13 @@ async function closeTrade(ticket) {
   return r.ok;
 }
 
-// ─── TELEGRAM ─────────────────────────────────────────────────────────────────
-
-const TG_BOT_TOKEN =
-  process.env.TELEGRAM_BOT_TOKEN || "8061191257:AAE32UIlpj_R76WjvQVpIZgPzTDN1NiNCZI";
-const TG_CHAT_ID = process.env.TELEGRAM_CHAT_ID || "1098155402";
+const TELEGRAM_SCRIPT = path.join(__dirname, "../telegram/telegram_notify.js");
 
 function notify(msg) {
-  // Direct HTTPS call — avoids shell escaping issues with $, backticks, special chars
   // Fire-and-forget — Telegram errors must never crash the trader
+  // Uses execFileSync (no shell) to avoid shell injection from $ signs, backticks, etc.
   try {
-    const body = JSON.stringify({ chat_id: TG_CHAT_ID, text: msg, parse_mode: "Markdown" });
-    const req = https.request({
-      hostname: "api.telegram.org",
-      path: `/bot${TG_BOT_TOKEN}/sendMessage`,
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
-    });
-    req.on("error", () => {
-      /* silently ignore */
-    });
-    req.write(body);
-    req.end();
+    execFileSync("node", [TELEGRAM_SCRIPT, msg], { timeout: 8000 });
   } catch {
     /* silently ignore */
   }
@@ -273,7 +260,7 @@ async function askClaudeConfirmation(setup, state) {
   let recentTrades = [];
   try {
     const all = JSON.parse(fs.readFileSync(TRADES_FILE, "utf8"));
-    recentTrades = all.slice(-10); // last 10 trades
+    recentTrades = all.slice(-20); // last 20 trades for deeper pattern analysis
   } catch {
     /* no trades yet */
   }
@@ -284,48 +271,105 @@ async function askClaudeConfirmation(setup, state) {
       : recentTrades
           .map(
             (t) =>
-              `  ${t.date} ${t.type.toUpperCase()} ${t.zoneType} [${t.session}] → ${t.result} $${t.pnl}`,
+              `  ${t.date} ${t.type.toUpperCase()} ${t.zoneType} [${t.session}] → ${t.result} $${t.pnl} (BE: ${t.beTriggered || "N/A"})`,
           )
           .join("\n");
+
+  // Win rate and performance stats from recent trades
+  const recentWins = recentTrades.filter((t) => t.result === "WIN").length;
+  const recentLosses = recentTrades.filter((t) => t.result === "LOSS").length;
+  const recentWR =
+    recentTrades.length > 0 ? ((recentWins / recentTrades.length) * 100).toFixed(1) : "N/A";
+  const recentPnL = recentTrades.reduce((s, t) => s + parseFloat(t.pnl || 0), 0).toFixed(2);
+
+  // Session-specific performance
+  const sessionTrades = recentTrades.filter((t) => t.session === setup.session);
+  const sessionWins = sessionTrades.filter((t) => t.result === "WIN").length;
+  const sessionWR =
+    sessionTrades.length > 0 ? ((sessionWins / sessionTrades.length) * 100).toFixed(1) : "N/A";
+
+  // Zone-type performance
+  const zoneTypeTrades = recentTrades.filter((t) => t.zoneType === setup.zoneType);
+  const zoneTypeWins = zoneTypeTrades.filter((t) => t.result === "WIN").length;
+  const zoneTypeWR =
+    zoneTypeTrades.length > 0 ? ((zoneTypeWins / zoneTypeTrades.length) * 100).toFixed(1) : "N/A";
 
   const trailingDD =
     state.peakBal > 0
       ? (((state.peakBal - setup.balance) / state.peakBal) * 100).toFixed(2)
       : "0.00";
 
-  const prompt = `You are a risk manager for an SMC/ICT automated trading bot on XAUUSD M15.
+  // RR ratio
+  const rrRatio =
+    setup.cappedSLPips > 0
+      ? (Math.abs(setup.tp - setup.limitPrice) / (setup.cappedSLPips * CONFIG.pipSize)).toFixed(1)
+      : "N/A";
 
-A trade setup has passed all 7 strategy filters. Decide if it should be taken.
+  // Load memory lessons if available
+  let memoryLessons = "";
+  try {
+    const memPath = path.join(__dirname, "../../MEMORY.md");
+    const memContent = fs.readFileSync(memPath, "utf8");
+    const lessonsMatch = memContent.match(/## Ongoing Lessons\n([\s\S]*?)(?=\n##|$)/);
+    if (lessonsMatch) memoryLessons = lessonsMatch[1].trim();
+  } catch {
+    /* no memory file */
+  }
 
+  const prompt = `You are the AI BRAIN of an autonomous SMC/ICT trading bot on XAUUSD. You are not just a risk manager — you are an active strategist who analyzes setups deeply using the backtest_v2 methodology.
+
+A trade setup has passed all 7 automated filters. Your job is to apply HUMAN-LEVEL judgment:
+1. Analyze the setup quality (zone type, session, ATR, RR ratio)
+2. Review recent performance patterns (streaks, session bias, zone-type edge)
+3. Consider account risk state (drawdown, consecutive losses)
+4. Make a final GO/NO-GO decision
+
+═══════════════════════════════════════
 SETUP DETAILS:
 - Direction: ${setup.bias.toUpperCase()}
-- Zone type: ${setup.zoneLabel}
+- Zone type: ${setup.zoneLabel} (${setup.zoneType})
 - Zone range: ${setup.zoneBottom.toFixed(2)} – ${setup.zoneTop.toFixed(2)}
 - Entry (limit): ${setup.limitPrice.toFixed(2)}
 - Stop Loss: ${setup.sl.toFixed(2)} (${setup.cappedSLPips.toFixed(1)} pips)
 - Take Profit: ${setup.tp.toFixed(2)} — ${setup.tpType}
+- Risk:Reward: 1:${rrRatio}
 - Session: ${setup.session.toUpperCase()}
-- ATR (14): ${setup.atr.toFixed(2)}
-- Risk: $${setup.riskAmount} (${((setup.riskAmount / setup.balance) * 100).toFixed(2)}% of balance)
+- ATR (14): ${setup.atr.toFixed(2)} (${(setup.atr / CONFIG.pipSize).toFixed(1)} pips)
+- Risk: $${setup.riskAmount.toFixed(2)} (${((setup.riskAmount / setup.balance) * 100).toFixed(2)}% of balance)
 
+═══════════════════════════════════════
 ACCOUNT STATE:
 - Balance: $${setup.balance.toFixed(2)}
 - Peak balance: $${state.peakBal.toFixed(2)}
 - Trailing drawdown: ${trailingDD}%
 - Consecutive losses: ${state.consecLosses}
 - Trades today: ${setup.tradesToday}
+- Monthly kill threshold: ${CONFIG.maxMonthlyLossPct}%
+- Account kill threshold: ${CONFIG.maxAccountDrawdownPct}%
 
-LAST 10 TRADES:
+═══════════════════════════════════════
+PERFORMANCE ANALYTICS:
+- Last ${recentTrades.length} trades: ${recentWins}W / ${recentLosses}L (${recentWR}% WR) | Net P&L: $${recentPnL}
+- ${setup.session.toUpperCase()} session WR: ${sessionWR}% (${sessionTrades.length} trades)
+- ${setup.zoneLabel} zone WR: ${zoneTypeWR}% (${zoneTypeTrades.length} trades)
+
+TRADE HISTORY:
 ${recentSummary}
 
-RULES:
-- Only reject if there is a strong specific reason (high consecutive losses, extreme drawdown, unusually wide SL vs ATR, session mismatch)
-- Do NOT reject just because markets are uncertain — the 7 filters already handle that
-- Bias toward approval — the strategy is backtested and profitable
+═══════════════════════════════════════
+LEARNED LESSONS (from agent memory):
+${memoryLessons || "No lessons recorded yet."}
+
+═══════════════════════════════════════
+DECISION FRAMEWORK:
+- APPROVE if: Setup is clean, RR ≥ 1:2, session has positive WR, account is healthy
+- REJECT if: 3+ consecutive losses AND trailing DD > 5%, or session WR < 30% on 5+ trades, or ATR suggests extreme volatility (> 50 pips = news spike)
+- DEFAULT: Bias toward APPROVAL — the 7-filter strategy is backtested profitable
 
 Respond in this EXACT format (no other text):
 DECISION: YES or NO
-REASON: one sentence`;
+REASON: one sentence
+CONFIDENCE: HIGH, MEDIUM, or LOW`;
 
   return new Promise((resolve) => {
     const body = JSON.stringify({
@@ -355,9 +399,11 @@ REASON: one sentence`;
             const text = r.content?.[0]?.text || "";
             const decisionMatch = text.match(/DECISION:\s*(YES|NO)/i);
             const reasonMatch = text.match(/REASON:\s*(.+)/i);
+            const confidenceMatch = text.match(/CONFIDENCE:\s*(HIGH|MEDIUM|LOW)/i);
             const decision = decisionMatch?.[1]?.toUpperCase();
             const reason = reasonMatch?.[1]?.trim() || "No reason given";
-            log(`🤖 Claude says: ${decision} — ${reason}`);
+            const confidence = confidenceMatch?.[1]?.toUpperCase() || "UNKNOWN";
+            log(`🤖 Claude says: ${decision} [${confidence}] — ${reason}`);
             // Unrecognised response (e.g. no credits, API error) — fail open
             if (decision !== "YES" && decision !== "NO") {
               log("⚠️  Claude response unrecognised — failing open, proceeding with trade");
@@ -403,6 +449,9 @@ async function heartbeat() {
   // ── Fetch live data ───────────────────────────────────────────────────────
   log("📡 Fetching live candles from MT5...");
   let rawCandles = await getCandles(CONFIG.symbol, "M15", CANDLE_FETCH);
+
+  // Sort candles oldest→newest to guarantee correct order regardless of EA behavior
+  rawCandles.sort((a, b) => a.t - b.t);
 
   // Staleness check: if latest bar is older than 2 hours, log a warning.
   // The EA now uses time-based CopyRates which forces MT5 to download missing bars.
@@ -477,6 +526,12 @@ async function heartbeat() {
   const today = state.daily[ds];
   // Backfill startBal if missing (first run after upgrade)
   if (!today.startBal) today.startBal = mt5Balance;
+
+  // Prune daily entries older than 7 days to prevent state file bloat
+  const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
+  for (const key of Object.keys(state.daily)) {
+    if (key < sevenDaysAgo) delete state.daily[key];
+  }
 
   // ── Check if open trade closed in MT5 ────────────────────────────────────
   if (state.openTrade) {
@@ -826,8 +881,9 @@ async function heartbeat() {
   log(`✅ Filter 5 PASS — Confirmation bar closes ${bias === "bullish" ? "bullish" : "bearish"}`);
 
   // FILTER 6: ATR(14) ≥ 10 pips — skip low-volatility chop where zones fail
-  const atr = m15Win.slice(-14).reduce((s, c) => s + (c.h - c.l), 0) / 14;
-  const atrPips = atr / CONFIG.pipSize;
+  // Uses proper True Range ATR (same as backtest_v2) including gap detection
+  const atrPips = calculateATR(m15Win, 14);
+  const atr = atrPips * CONFIG.pipSize;
   if (atrPips < 10) {
     log(`❌ Filter 6 FAIL — ATR ${atrPips.toFixed(1)} pips < 10 pip minimum (low volatility)`);
     saveState({ ...state, mitigated: [...mitigated] });

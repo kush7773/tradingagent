@@ -152,12 +152,13 @@ string ProcessCommand(string req)
       double price = (ot == ORDER_TYPE_BUY)
                      ? SymbolInfoDouble(sym, SYMBOL_ASK)
                      : SymbolInfoDouble(sym, SYMBOL_BID);
-                     
       string limitPriceStr = JsonExtract(req, "price");
-      if(limitPriceStr != "" && (ot == ORDER_TYPE_BUY_LIMIT || ot == ORDER_TYPE_SELL_LIMIT))
+      if(ot == ORDER_TYPE_BUY_LIMIT || ot == ORDER_TYPE_SELL_LIMIT)
         {
-         price = StringToDouble(limitPriceStr);
-        }
+         if(limitPriceStr == "" || StringToDouble(limitPriceStr) <= 0.0)
+            return "{\"ok\":false,\"msg\":\"limit order requires a valid price field\"}";
+          price = StringToDouble(limitPriceStr);
+         }
       
       MqlTradeRequest tr = {}; MqlTradeResult res = {};
       tr.action   = (ot == ORDER_TYPE_BUY || ot == ORDER_TYPE_SELL) ? TRADE_ACTION_DEAL : TRADE_ACTION_PENDING;

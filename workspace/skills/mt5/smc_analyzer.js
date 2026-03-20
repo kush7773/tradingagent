@@ -18,6 +18,9 @@ const CLIENT = path.join(__dirname, "mt5_client.js");
 
 // Pip definitions
 const PIP_SIZE = { XAUUSD: 0.1, EURUSD: 0.0001 };
+const MIN_FVG_PIPS = 3; // minimum FVG gap size in pips (matches backtest_v2)
+const MIN_DISPLACEMENT_PIPS = 10; // OB impulse candle must be >= this many pips (matches backtest_v2)
+const EMA_PERIOD = 20; // EMA period for bias determination (matches backtest_v2)
 
 function runCmd(cmd) {
   return new Promise((resolve, reject) => {
@@ -59,37 +62,44 @@ function identifySwings(candles, count = 3) {
   return { swingHighs, swingLows };
 }
 
-// Identify Fair Value Gaps (3-candle imbalance)
-function identifyFVGs(candles) {
+// Identify Fair Value Gaps (3-candle imbalance) — with minimum size filter
+function identifyFVGs(candles, symbol = "XAUUSD") {
   const fvgs = [];
+  const pipSize = PIP_SIZE[symbol] || 0.0001;
+  const minGap = MIN_FVG_PIPS * pipSize;
   for (let i = 1; i < candles.length - 1; i++) {
     const prev = candles[i - 1];
     const curr = candles[i];
     const next = candles[i + 1];
 
-    if (prev.h < next.l) {
+    if (next.l - prev.h >= minGap) {
       fvgs.push({ type: "bullish", top: next.l, bottom: prev.h, time: curr.t });
     }
-    if (prev.l > next.h) {
+    if (prev.l - next.h >= minGap) {
       fvgs.push({ type: "bearish", top: prev.l, bottom: next.h, time: curr.t });
     }
   }
   return fvgs.slice(-5);
 }
 
-// Identify unmitigated Order Blocks
-function identifyOrderBlocks(candles) {
+// Identify unmitigated Order Blocks — with displacement filter matching backtest_v2
+function identifyOrderBlocks(candles, symbol = "XAUUSD") {
   const obs = [];
+  const pipSize = PIP_SIZE[symbol] || 0.0001;
+  const minDisplacementUnits = MIN_DISPLACEMENT_PIPS * pipSize;
   for (let i = 2; i < candles.length - 1; i++) {
     const prev = candles[i - 1];
     const curr = candles[i];
     const bodySize = Math.abs(curr.c - curr.o);
     const prevBodySize = Math.abs(prev.c - prev.o);
 
-    if (prev.c > prev.o && curr.c < curr.o && bodySize > prevBodySize * 1.5) {
+    // Displacement check: impulse must be >= 10 pips AND >= 2x the OB body
+    if (bodySize < minDisplacementUnits) continue;
+
+    if (prev.c > prev.o && curr.c < curr.o && bodySize > prevBodySize * 2) {
       obs.push({ type: "bearish_ob", top: prev.h, bottom: prev.l, time: prev.t });
     }
-    if (prev.c < prev.o && curr.c > curr.o && bodySize > prevBodySize * 1.5) {
+    if (prev.c < prev.o && curr.c > curr.o && bodySize > prevBodySize * 2) {
       obs.push({ type: "bullish_ob", top: prev.h, bottom: prev.l, time: prev.t });
     }
   }
@@ -111,14 +121,20 @@ function checkProximity(currentPrice, pois, symbol, proximityPips) {
   return nearPOIs;
 }
 
-// Determine HTF Bias using last H4 candles
-function determineBias(h4Candles) {
-  if (h4Candles.length < 10) return "unknown";
-  const recentHigh = Math.max(...h4Candles.slice(-10).map((c) => c.h));
-  const recentLow = Math.min(...h4Candles.slice(-10).map((c) => c.l));
-  const lastClose = h4Candles[h4Candles.length - 1].c;
-  const midRange = (recentHigh + recentLow) / 2;
-  return lastClose > midRange ? "bullish" : "bearish";
+// Determine HTF Bias using EMA-20 (matches backtest_v2 / live_trader logic)
+function determineBias(candles) {
+  const period = EMA_PERIOD;
+  if (candles.length < period + 5) return "unknown";
+  // Seed EMA with simple average of first `period` bars
+  let ema = candles.slice(0, period).reduce((s, c) => s + c.c, 0) / period;
+  const k = 2 / (period + 1);
+  for (let i = period; i < candles.length; i++) {
+    ema = candles[i].c * k + ema * (1 - k);
+  }
+  const last = candles[candles.length - 1].c;
+  if (last > ema) return "bullish";
+  if (last < ema) return "bearish";
+  return "unknown";
 }
 
 async function analyze(symbol, proximityPips = 30) {
