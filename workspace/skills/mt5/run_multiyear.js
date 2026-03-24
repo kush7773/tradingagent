@@ -31,6 +31,14 @@ import { runBacktest, writeExcelCSV, CONFIG } from "./backtest_v2.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, "../../data");
 
+// Apply live_config.json overrides so backtest matches live bot settings
+const CONFIG_FILE = path.join(DATA_DIR, "live_config.json");
+if (fs.existsSync(CONFIG_FILE)) {
+  const overrides = JSON.parse(fs.readFileSync(CONFIG_FILE, "utf8"));
+  Object.assign(CONFIG, overrides);
+  console.log("🔧 live_config.json overrides applied:", overrides);
+}
+
 // ─── ARGS ────────────────────────────────────────────────────────────────────
 
 const args = process.argv.slice(2);
