@@ -654,23 +654,7 @@ async function manageOnly() {
         }
       }
 
-      // ── Session close ──────────────────────────────────────────────────
-      if (nowIST > 1350) {
-        log(`🕐 [manage-only] Session end — closing trade #${trade.ticket}`);
-        if (!DRY_RUN) {
-          const ok = await closeTrade(trade.ticket);
-          if (ok) {
-            notify(
-              `🕐 *Session Close* | ${CONFIG.symbol} ${trade.type.toUpperCase()} | Closed at session end`,
-            );
-            state.openTrade = null;
-            saveState({ ...state, mitigated: state.mitigated });
-          }
-        } else {
-          state.openTrade = null;
-          saveState({ ...state, mitigated: state.mitigated });
-        }
-      }
+      // Open trades are never force-closed — let TP/SL run naturally.
     }
     return;
   }
@@ -1070,21 +1054,8 @@ async function heartbeat() {
       }
     }
 
-    // Session end: close trade at 20:30 IST
-    if (pastSessionClose) {
-      log(`🕐 Session end — closing open trade #${trade.ticket}`);
-      if (!DRY_RUN) {
-        const ok = await closeTrade(trade.ticket);
-        if (ok) {
-          notify(
-            `🕐 *Session Close* | ${CONFIG.symbol} ${trade.type.toUpperCase()} | Trade closed at session end`,
-          );
-          state.openTrade = null;
-        }
-      } else {
-        state.openTrade = null;
-      }
-    }
+    // Open trades are never force-closed at session end — let TP/SL run naturally.
+    // Only pending (unfilled) orders get cancelled at 22:30 IST.
 
     saveState({ ...state, mitigated: [...mitigated] });
     log("Heartbeat END (managing open trade)");
