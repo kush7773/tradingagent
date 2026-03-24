@@ -28,7 +28,6 @@ import { fileURLToPath } from "url";
 import {
   CONFIG,
   getISTMinutes,
-  getSession,
   getDateStr,
   formatIST,
   determineBias,
@@ -42,6 +41,22 @@ import {
   aggregateCandles,
   calculateATR,
 } from "./backtest_v2.js";
+
+/**
+ * Live session windows (IST) — overrides backtest_v2 getSession():
+ *   prescan  : 10:00–12:29 IST  → scan + log setups, no order placement
+ *   london   : 12:30–15:29 IST  → full trading
+ *   newyork  : 15:30–22:30 IST  → full trading (no gap vs backtest)
+ *   offhours : 22:30–10:00 IST  → no scanning
+ * Session close (trades + pending orders cancelled): 22:30 IST
+ */
+function getSession(unixTs) {
+  const t = getISTMinutes(unixTs);
+  if (t >= 600 && t < 750) return "prescan"; // 10:00–12:30 IST
+  if (t >= 750 && t < 930) return "london"; // 12:30–15:30 IST
+  if (t >= 930 && t <= 1350) return "newyork"; // 15:30–22:30 IST
+  return "offhours";
+}
 import { isNewsBlocked } from "./news_filter.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -640,7 +655,7 @@ async function manageOnly() {
       }
 
       // ── Session close ──────────────────────────────────────────────────
-      if (nowIST > 1230) {
+      if (nowIST > 1350) {
         log(`🕐 [manage-only] Session end — closing trade #${trade.ticket}`);
         if (!DRY_RUN) {
           const ok = await closeTrade(trade.ticket);
@@ -667,7 +682,7 @@ async function manageOnly() {
     const order = state.pendingOrder;
 
     // ── Session cancel ─────────────────────────────────────────────────────
-    if (nowIST > 1230) {
+    if (nowIST > 1350) {
       log(`🕐 [manage-only] Session end — cancelling pending order #${order.ticket}`);
       if (!DRY_RUN) await cancelOrder(order.ticket);
       state.pendingOrder = null;
@@ -774,7 +789,7 @@ async function heartbeat() {
   const realNowTs = Math.floor(Date.now() / 1000);
   const ds = getDateStr(realNowTs);
   const istNow = getISTMinutes(realNowTs);
-  const pastSessionClose = istNow > 1230; // past 20:30 IST
+  const pastSessionClose = istNow > 1350; // past 22:30 IST
 
   log(
     `📅 Current bar: ${formatIST(bar.t)} IST (broker)  |  Real IST: ${formatIST(realNowTs)}  |  O:${bar.o} H:${bar.h} L:${bar.l} C:${bar.c}`,
@@ -1153,8 +1168,16 @@ async function heartbeat() {
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
+  const isPrescan = session === "prescan";
+  if (isPrescan) {
+    log(
+      `🔭 Pre-scan mode (${formatIST(realNowTs)} IST) — scanning zones, orders start at 12:30 IST`,
+    );
+  }
 
-  log(`🔍 Scanning for setup | Session: ${session.toUpperCase()} | Bar: ${formatIST(bar.t)} IST`);
+  log(
+    `🔍 Scanning for setup | Session: ${isPrescan ? "PRESCAN" : session.toUpperCase()} | Bar: ${formatIST(bar.t)} IST`,
+  );
 
   // ── Build analysis windows (same slicing as backtest_v2) ─────────────────
   const i = all.length - 1;
@@ -1300,6 +1323,18 @@ async function heartbeat() {
 
   if (DRY_RUN) {
     log("   [DRY-RUN] — order NOT placed");
+    saveState({ ...state, mitigated: [...mitigated] });
+    return;
+  }
+
+  // Pre-scan: log the setup but don't place the order — trading starts at 12:30 IST
+  if (isPrescan) {
+    log(`🔭 [PRE-SCAN] Setup identified — order will be placed at 12:30 IST`);
+    notify(
+      `🔭 *Pre-Scan Setup* | ${bias.toUpperCase()} ${CONFIG.symbol}\n` +
+        `Zone: ${zoneLabel} | Entry: ${limitPrice.toFixed(2)} | SL: ${sl.toFixed(2)} | TP: ${tp.toFixed(2)}\n` +
+        `⏰ Trading opens at 12:30 IST`,
+    );
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
