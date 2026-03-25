@@ -68,6 +68,7 @@ const TRADES_FILE = path.join(DATA_DIR, "live_trades.json"); // trade log for an
 const TRADES_CSV = path.join(DATA_DIR, "LIVE_TRADES.csv"); // Excel-ready per-trade log
 const LESSONS_FILE = path.join(DATA_DIR, "trading_lessons.md"); // Claude-generated lessons from past trades (approved)
 const LESSONS_PENDING_FILE = path.join(DATA_DIR, "trading_lessons_pending.md"); // waiting for your approval
+const TG_OFFSET_FILE = path.join(DATA_DIR, "tg_offset.json"); // Telegram polling offset
 const SECRETS_FILE = path.join(DATA_DIR, "secrets.json"); // API keys
 
 // Load Anthropic API key from secrets.json
@@ -225,6 +226,8 @@ async function closeTrade(ticket) {
 }
 
 const TELEGRAM_SCRIPT = path.join(__dirname, "../telegram/telegram_notify.js");
+const TG_BOT_TOKEN = "8061191257:AAE32UIlpj_R76WjvQVpIZgPzTDN1NiNCZI";
+const TG_CHAT_ID = "1098155402";
 
 function notify(msg) {
   // Fire-and-forget — Telegram errors must never crash the trader
@@ -233,6 +236,147 @@ function notify(msg) {
     execFileSync("node", [TELEGRAM_SCRIPT, msg], { timeout: 8000 });
   } catch {
     /* silently ignore */
+  }
+}
+
+/** Send a Telegram message with Approve / Discard inline buttons for lesson review. */
+function notifyWithLessonButtons(text) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify({
+      chat_id: TG_CHAT_ID,
+      text,
+      parse_mode: "Markdown",
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "✅ Approve lessons", callback_data: "approve_lessons" },
+            { text: "❌ Discard", callback_data: "discard_lessons" },
+          ],
+        ],
+      },
+    });
+    const req = https.request(
+      {
+        hostname: "api.telegram.org",
+        path: `/bot${TG_BOT_TOKEN}/sendMessage`,
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+      },
+      (res) => {
+        let d = "";
+        res.on("data", (c) => (d += c));
+        res.on("end", () => {
+          resolve();
+        });
+      },
+    );
+    req.on("error", () => resolve());
+    req.write(body);
+    req.end();
+  });
+}
+
+/** Answer a Telegram callback query (removes the spinner on the button). */
+function answerCallback(callbackQueryId, text) {
+  return new Promise((resolve) => {
+    const body = JSON.stringify({ callback_query_id: callbackQueryId, text });
+    const req = https.request(
+      {
+        hostname: "api.telegram.org",
+        path: `/bot${TG_BOT_TOKEN}/answerCallbackQuery`,
+        method: "POST",
+        headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+      },
+      (res) => {
+        res.resume();
+        res.on("end", resolve);
+      },
+    );
+    req.on("error", () => resolve());
+    req.write(body);
+    req.end();
+  });
+}
+
+/** Poll Telegram for new callback button presses. Returns array of updates. */
+function getTelegramUpdates(offset) {
+  return new Promise((resolve) => {
+    const path = `/bot${TG_BOT_TOKEN}/getUpdates?timeout=0&allowed_updates=callback_query&offset=${offset}`;
+    const req = https.request({ hostname: "api.telegram.org", path, method: "GET" }, (res) => {
+      let d = "";
+      res.on("data", (c) => (d += c));
+      res.on("end", () => {
+        try {
+          resolve(JSON.parse(d).result || []);
+        } catch {
+          resolve([]);
+        }
+      });
+    });
+    req.on("error", () => resolve([]));
+    req.end();
+  });
+}
+
+/** Load the Telegram polling offset (to avoid processing old button presses). */
+function loadTgOffset() {
+  try {
+    return JSON.parse(fs.readFileSync(TG_OFFSET_FILE, "utf8")).offset || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function saveTgOffset(offset) {
+  try {
+    fs.writeFileSync(TG_OFFSET_FILE, JSON.stringify({ offset }), "utf8");
+  } catch {}
+}
+
+/** Check for pending lesson approval/discard buttons pressed in Telegram. */
+async function checkTelegramLessonApproval() {
+  if (!fs.existsSync(LESSONS_PENDING_FILE)) return; // nothing pending
+
+  const offset = loadTgOffset();
+  const updates = await getTelegramUpdates(offset);
+
+  for (const upd of updates) {
+    const newOffset = upd.update_id + 1;
+    saveTgOffset(newOffset);
+
+    const cb = upd.callback_query;
+    if (!cb) continue;
+    // Only handle buttons from the owner's chat
+    if (String(cb.message?.chat?.id) !== String(TG_CHAT_ID)) continue;
+
+    if (cb.data === "approve_lessons") {
+      try {
+        const pending = fs.readFileSync(LESSONS_PENDING_FILE, "utf8");
+        const approved = pending
+          .split("\n")
+          .filter((l) => !l.startsWith("#"))
+          .join("\n")
+          .trim();
+        const header = `# Trading Lessons (approved ${new Date().toISOString().slice(0, 10)})\n\n`;
+        fs.writeFileSync(LESSONS_FILE, header + approved, "utf8");
+        fs.unlinkSync(LESSONS_PENDING_FILE);
+        await answerCallback(cb.id, "✅ Lessons approved!");
+        notify("✅ *Trading lessons approved* — Claude will apply new rules from next trade");
+        log("🧠 Trading lessons approved via Telegram");
+      } catch (e) {
+        log(`⚠️  Could not approve lessons: ${e.message}`);
+        await answerCallback(cb.id, "Error approving — check logs");
+      }
+    } else if (cb.data === "discard_lessons") {
+      try {
+        fs.unlinkSync(LESSONS_PENDING_FILE);
+        await answerCallback(cb.id, "❌ Lessons discarded");
+        notify("❌ *Trading lessons discarded* — current rules unchanged");
+        log("🧠 Trading lessons discarded via Telegram");
+      } catch {
+        await answerCallback(cb.id, "Already discarded");
+      }
+    }
   }
 }
 
@@ -687,15 +831,12 @@ Keep it under 300 words. Be direct. No fluff.`;
               const header = `# Trading Lessons — PENDING APPROVAL\n# Generated: ${new Date().toISOString().slice(0, 16)} IST\n# Trades analysed: ${allTrades.length}\n#\n# To approve: node live_trader.js --approve-lessons\n# To discard: delete trading_lessons_pending.md\n\n`;
               fs.writeFileSync(LESSONS_PENDING_FILE, header + lessons, "utf8");
               log(`🧠 Claude proposed new trading lessons — sent to Telegram for approval`);
-              // Show Claude's proposed lessons in Telegram so you can review
+              // Send to Telegram with inline Approve / Discard buttons (fire-and-forget inside Promise)
               const preview =
-                lessons.slice(0, 800) + (lessons.length > 800 ? "\n...(truncated)" : "");
-              notify(
-                `🧠 *Claude wants to update trading rules* (${allTrades.length} trades)\n\n` +
-                  `${preview}\n\n` +
-                  `To approve: \`node live_trader.js --approve-lessons\`\n` +
-                  `To discard: delete \`trading_lessons_pending.md\``,
-              );
+                lessons.slice(0, 900) + (lessons.length > 900 ? "\n...(truncated)" : "");
+              notifyWithLessonButtons(
+                `🧠 *Claude wants to update trading rules* (${allTrades.length} trades)\n\n${preview}`,
+              ).catch(() => {});
             }
           } catch {
             log("⚠️  Could not parse Claude lessons response");
@@ -714,6 +855,9 @@ Keep it under 300 words. Be direct. No fluff.`;
 }
 
 async function manageOnly() {
+  // Always check for Telegram button presses (approve/discard lessons)
+  await checkTelegramLessonApproval().catch(() => {});
+
   const state = loadState();
   const nowIST = getISTMinutes(Math.floor(Date.now() / 1000));
 
@@ -1491,29 +1635,7 @@ async function heartbeat() {
 
 // ─── ENTRY POINT ──────────────────────────────────────────────────────────────
 
-const APPROVE_LESSONS = process.argv.includes("--approve-lessons");
-
-if (APPROVE_LESSONS) {
-  // Approve the pending lessons file — moves it to the active lessons file
-  if (!fs.existsSync(LESSONS_PENDING_FILE)) {
-    console.log("No pending lessons to approve.");
-    process.exit(0);
-  }
-  const pending = fs.readFileSync(LESSONS_PENDING_FILE, "utf8");
-  // Strip the PENDING header lines (lines starting with #)
-  const approved = pending
-    .split("\n")
-    .filter((l) => !l.startsWith("#"))
-    .join("\n")
-    .trim();
-  const header = `# Trading Lessons (approved ${new Date().toISOString().slice(0, 10)})\n\n`;
-  fs.writeFileSync(LESSONS_FILE, header + approved, "utf8");
-  fs.unlinkSync(LESSONS_PENDING_FILE);
-  console.log("✅ Lessons approved and saved to trading_lessons.md");
-  console.log("   Claude will use these rules in all future trade confirmations.");
-  notify("✅ *Trading lessons approved* — Claude will apply new rules from next trade");
-  process.exit(0);
-} else if (MANAGE_ONLY) {
+if (MANAGE_ONLY) {
   manageOnly().catch((err) => {
     log(`❌ [manage-only] FATAL: ${err.message}`);
     process.exit(1);
