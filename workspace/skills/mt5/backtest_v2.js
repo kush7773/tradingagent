@@ -49,10 +49,10 @@ const CONFIG = {
   pipSize: 0.1, // 1 pip = $0.10 price move on XAUUSD
   startingBalance: 10000,
   riskPercent: 0.0075, // 0.75% per trade = $75
-  maxDailyLosses: 3, // kill switch: no new trades after N losses in a day
+  maxDailyLosses: 5, // kill switch: no new trades after N losses in a day
   maxTradesPerDay: 2, // max entries per day
-  maxAccountDrawdownPct: 9, // prop firm: halt trading if balance drops 9% from peak (prop firm limit = 10% trailing)
-  maxMonthlyLossPct: 8, // halt trading for rest of month if balance drops 8% from month-start balance (~11 losses at $75)
+  maxAccountDrawdownPct: 20, // halt if balance drops 20% from peak (loosened — monthly stop is primary guard)
+  maxMonthlyLossPct: 15, // halt for rest of month if balance drops 15% from month-start
   minDisplacementPips: 10, // OB impulse candle must be >= this many pips
   emaDistancePips: 0, // 0 = disabled (distance filter hurt performance — simple close vs EMA is better)
   smallZoneThreshold: 40, // pips — determines lot size tier
@@ -95,7 +95,7 @@ function getISTMinutes(unixTs) {
 function getSession(unixTs) {
   const t = getISTMinutes(unixTs);
   if (t >= 750 && t < 930) return "london"; // 12:30–15:30 IST
-  if (t >= 930 && t <= 1350) return "newyork"; // 15:30–22:30 IST
+  if (t >= 1050 && t <= 1230) return "newyork"; // 17:30–20:30 IST
   return "offhours";
 }
 
@@ -566,7 +566,7 @@ async function runBacktest(dataFile, srcMinutes) {
     const bar = all[i];
     const ds = getDateStr(bar.t);
     const istNow = getISTMinutes(bar.t);
-    const pastSessionClose = istNow > 1350; // after 22:30 IST (session close)
+    const pastSessionClose = istNow > 1230; // after 20:30 IST (NY close)
 
     if (!daily[ds]) daily[ds] = { losses: 0, trades: 0 };
     const today = daily[ds];
