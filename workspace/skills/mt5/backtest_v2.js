@@ -87,15 +87,15 @@ function getISTMinutes(unixTs) {
 }
 
 /**
- * ICT Kill Zones (IST):
- *   London Open KZ : 12:30–15:30 IST  (02:00–05:00 EST / 07:00–10:00 UTC)
- *   New York AM KZ : 17:30–20:30 IST  (07:00–10:00 EST / 12:00–15:00 UTC)
- * These are the highest-probability windows per ICT methodology.
+ * Trading sessions (IST) — matches live_trader.js:
+ *   London : 12:30–15:30 IST
+ *   NY     : 15:30–22:30 IST  (continuous, no gap)
+ *   Off    : 22:30–12:30 IST
  */
 function getSession(unixTs) {
   const t = getISTMinutes(unixTs);
   if (t >= 750 && t < 930) return "london"; // 12:30–15:30 IST
-  if (t >= 1050 && t <= 1230) return "newyork"; // 17:30–20:30 IST
+  if (t >= 930 && t <= 1350) return "newyork"; // 15:30–22:30 IST
   return "offhours";
 }
 
@@ -566,7 +566,7 @@ async function runBacktest(dataFile, srcMinutes) {
     const bar = all[i];
     const ds = getDateStr(bar.t);
     const istNow = getISTMinutes(bar.t);
-    const pastSessionClose = istNow > 1230; // after 20:30 IST (NY close)
+    const pastSessionClose = istNow > 1350; // after 22:30 IST (session close)
 
     if (!daily[ds]) daily[ds] = { losses: 0, trades: 0 };
     const today = daily[ds];
