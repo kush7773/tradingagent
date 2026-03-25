@@ -53,13 +53,13 @@ $readme = @"
 Date: $timestamp
 Description: $Description
 
-## Files in this snapshot
-- live_trader.js    — main bot logic
-- backtest_v2.js   — strategy engine + filters
-- run_multiyear.js — multi-year backtest runner
-- news_filter.js   — ForexFactory news filter
-- live_config.json — live parameter overrides
-- live_state.json  — bot state at time of snapshot
+Files in this snapshot:
+  live_trader.js    - main bot logic
+  backtest_v2.js    - strategy engine + filters
+  run_multiyear.js  - multi-year backtest runner
+  news_filter.js    - ForexFactory news filter
+  live_config.json  - live parameter overrides
+  live_state.json   - bot state at time of snapshot
 
 ## To restore this version
 Copy the .js files back to workspace\skills\mt5\
