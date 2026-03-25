@@ -1,4 +1,4 @@
-# snapshot.ps1 — Save a named version of the bot
+# snapshot.ps1 - Save a named version of the bot
 # Usage: .\scripts\snapshot.ps1 "removed-filter5-limit-orders"
 # Or run with no args and it will prompt you
 
@@ -22,7 +22,7 @@ $folderName = "${timestamp}_${slug}"
 $snapshotDir = "workspace\versions\$folderName"
 
 Write-Host ""
-Write-Host "📸 Creating snapshot: $folderName" -ForegroundColor Cyan
+Write-Host "[SNAPSHOT] Creating snapshot: $folderName" -ForegroundColor Cyan
 
 # Create version folder
 New-Item -ItemType Directory -Path $snapshotDir -Force | Out-Null
@@ -39,15 +39,17 @@ $files = @(
 
 foreach ($file in $files) {
     if (Test-Path $file) {
-        $dest = "$snapshotDir\$(Split-Path $file -Leaf)"
+        $leaf = [System.IO.Path]::GetFileName($file)
+        $dest = "$snapshotDir\$leaf"
         Copy-Item $file $dest
-        Write-Host "  ✅ $file" -ForegroundColor Green
+        Write-Host "  [OK] $file" -ForegroundColor Green
     } else {
-        Write-Host "  ⚠️  $file (not found, skipped)" -ForegroundColor Yellow
+        Write-Host "  [SKIP] $file (not found)" -ForegroundColor Yellow
     }
 }
 
 # Write a README in the snapshot folder
+$restoreLine = "To restore: copy .js files to workspace\skills\mt5\ and live_config.json to workspace\data\"
 $readmeLines = @(
     "Snapshot: $folderName",
     "Date: $timestamp",
@@ -61,30 +63,36 @@ $readmeLines = @(
     "  live_config.json  - live parameter overrides",
     "  live_state.json   - bot state at time of snapshot",
     "",
-    "To restore: copy .js files to workspace\skills\mt5\ and live_config.json to workspace\data\"
+    $restoreLine
 )
 $readmeLines | Out-File "$snapshotDir\README.md" -Encoding UTF8
 
 Write-Host ""
-Write-Host "📁 Snapshot saved to: $snapshotDir" -ForegroundColor Cyan
+Write-Host "[SNAPSHOT] Saved to: $snapshotDir" -ForegroundColor Cyan
+
+# Git config (required on fresh VPS)
+$gitName = git config user.name 2>$null
+$gitEmail = git config user.email 2>$null
+if (-not $gitName)  { git config user.name  "clawdbot" }
+if (-not $gitEmail) { git config user.email "clawdbot@localhost" }
 
 # Git commit
 Write-Host ""
-Write-Host "💾 Committing to git..." -ForegroundColor Cyan
-git add workspace\versions\$folderName
-git add workspace\skills\mt5\live_trader.js
-git add workspace\skills\mt5\backtest_v2.js
-git add workspace\skills\mt5\run_multiyear.js
-git add workspace\skills\mt5\news_filter.js
-git add workspace\data\live_config.json 2>$null
+Write-Host "[GIT] Committing..." -ForegroundColor Cyan
+git add "workspace\versions\$folderName"
+git add "workspace\skills\mt5\live_trader.js"
+git add "workspace\skills\mt5\backtest_v2.js"
+git add "workspace\skills\mt5\run_multiyear.js"
+git add "workspace\skills\mt5\news_filter.js"
+git add "workspace\data\live_config.json" 2>$null
 
 $commitMsg = "snapshot($slug): $Description"
 git commit -m $commitMsg
 
 if ($LASTEXITCODE -eq 0) {
-    Write-Host "✅ Git commit: $commitMsg" -ForegroundColor Green
+    Write-Host "[OK] Git commit: $commitMsg" -ForegroundColor Green
 } else {
-    Write-Host "⚠️  Nothing new to commit (files unchanged)" -ForegroundColor Yellow
+    Write-Host "[WARN] Nothing new to commit (files unchanged)" -ForegroundColor Yellow
 }
 
 Write-Host ""
