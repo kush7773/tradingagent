@@ -48,25 +48,22 @@ foreach ($file in $files) {
 }
 
 # Write a README in the snapshot folder
-$readme = @"
-# Snapshot: $folderName
-Date: $timestamp
-Description: $Description
-
-Files in this snapshot:
-  live_trader.js    - main bot logic
-  backtest_v2.js    - strategy engine + filters
-  run_multiyear.js  - multi-year backtest runner
-  news_filter.js    - ForexFactory news filter
-  live_config.json  - live parameter overrides
-  live_state.json   - bot state at time of snapshot
-
-## To restore this version
-Copy the .js files back to workspace\skills\mt5\
-Copy live_config.json back to workspace\data\
-Then run: git pull origin main (to keep git in sync)
-"@
-$readme | Out-File "$snapshotDir\README.md" -Encoding UTF8
+$readmeLines = @(
+    "Snapshot: $folderName",
+    "Date: $timestamp",
+    "Description: $Description",
+    "",
+    "Files:",
+    "  live_trader.js    - main bot logic",
+    "  backtest_v2.js    - strategy engine + filters",
+    "  run_multiyear.js  - multi-year backtest runner",
+    "  news_filter.js    - ForexFactory news filter",
+    "  live_config.json  - live parameter overrides",
+    "  live_state.json   - bot state at time of snapshot",
+    "",
+    "To restore: copy .js files to workspace\skills\mt5\ and live_config.json to workspace\data\"
+)
+$readmeLines | Out-File "$snapshotDir\README.md" -Encoding UTF8
 
 Write-Host ""
 Write-Host "📁 Snapshot saved to: $snapshotDir" -ForegroundColor Cyan
