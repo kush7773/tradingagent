@@ -66,6 +66,8 @@ const LOG_FILE = path.join(DATA_DIR, "live_trader.log");
 const CONFIG_FILE = path.join(DATA_DIR, "live_config.json"); // Claude-approved overrides
 const TRADES_FILE = path.join(DATA_DIR, "live_trades.json"); // trade log for analyzer
 const TRADES_CSV = path.join(DATA_DIR, "LIVE_TRADES.csv"); // Excel-ready per-trade log
+const LESSONS_FILE = path.join(DATA_DIR, "trading_lessons.md"); // Claude-generated lessons from past trades (approved)
+const LESSONS_PENDING_FILE = path.join(DATA_DIR, "trading_lessons_pending.md"); // waiting for your approval
 const SECRETS_FILE = path.join(DATA_DIR, "secrets.json"); // API keys
 
 // Load Anthropic API key from secrets.json
@@ -352,15 +354,12 @@ async function askClaudeConfirmation(setup, state) {
       ? (Math.abs(setup.tp - setup.limitPrice) / (setup.cappedSLPips * CONFIG.pipSize)).toFixed(1)
       : "N/A";
 
-  // Load memory lessons if available
+  // Load Claude-generated trading lessons (updated after each trade closes)
   let memoryLessons = "";
   try {
-    const memPath = path.join(__dirname, "../../MEMORY.md");
-    const memContent = fs.readFileSync(memPath, "utf8");
-    const lessonsMatch = memContent.match(/## Ongoing Lessons\n([\s\S]*?)(?=\n##|$)/);
-    if (lessonsMatch) memoryLessons = lessonsMatch[1].trim();
+    memoryLessons = fs.readFileSync(LESSONS_FILE, "utf8").trim();
   } catch {
-    /* no memory file */
+    /* no lessons file yet — starts empty */
   }
 
   const prompt = `You are the AI BRAIN of an autonomous SMC/ICT trading bot on XAUUSD. You are not just a risk manager — you are an active strategist who analyzes setups deeply using the backtest_v2 methodology.
@@ -593,6 +592,121 @@ REASON: one sentence`;
     req.on("error", () => {
       log("⚠️  [proximity] Claude API error — keeping order");
       resolve({ proceed: true });
+    });
+    req.write(body);
+    req.end();
+  });
+}
+
+// ─── CLAUDE TRADE LEARNING ────────────────────────────────────────────────────
+
+/**
+ * After each trade closes, sends the full trade history to Claude and asks it
+ * to extract actionable lessons. These are written to trading_lessons.md and
+ * automatically fed into every future trade confirmation prompt.
+ *
+ * Only runs when there are at least 5 trades (need a pattern to learn from).
+ * Skips silently if API key missing.
+ */
+async function learnFromTrades() {
+  if (!ANTHROPIC_API_KEY) return;
+
+  let allTrades = [];
+  try {
+    allTrades = JSON.parse(fs.readFileSync(TRADES_FILE, "utf8"));
+  } catch {
+    return; // no trades yet
+  }
+
+  if (allTrades.length < 5) return; // not enough data
+
+  const tradeSummary = allTrades
+    .slice(-50) // last 50 trades max
+    .map(
+      (t, i) =>
+        `${i + 1}. ${t.date} | ${(t.type || "").toUpperCase()} | ${t.zoneType || "?"} | ${(t.session || "?").toUpperCase()} | ${t.result} | $${t.pnl} | BE:${t.beTriggered || "N/A"}`,
+    )
+    .join("\n");
+
+  const wins = allTrades.filter((t) => t.result === "WIN").length;
+  const losses = allTrades.filter((t) => t.result === "LOSS").length;
+  const wr = allTrades.length > 0 ? ((wins / allTrades.length) * 100).toFixed(1) : "0";
+  const totalPnL = allTrades.reduce((s, t) => s + parseFloat(t.pnl || 0), 0).toFixed(2);
+
+  const prompt = `You are the trading coach for an autonomous XAUUSD SMC/ICT limit order bot.
+Analyze the trade history below and write a concise lessons file that will be fed into future trade confirmation prompts.
+
+OVERALL STATS: ${allTrades.length} trades | ${wins}W / ${losses}L (${wr}% WR) | Net: $${totalPnL}
+
+TRADE LOG (most recent 50):
+${tradeSummary}
+
+Write a lessons file with these sections (be specific and data-driven, not generic):
+
+## Win Patterns
+(What zone types, sessions, and conditions tend to WIN — cite specific examples)
+
+## Loss Patterns
+(What zone types, sessions, and conditions tend to LOSE — cite specific examples)
+
+## Session Bias
+(Which session performs better and why based on the data)
+
+## Rules Going Forward
+(3-5 specific actionable rules for the confirmation AI to apply on the next trade)
+
+Keep it under 300 words. Be direct. No fluff.`;
+
+  return new Promise((resolve) => {
+    const body = JSON.stringify({
+      model: "claude-haiku-4-5-20251001", // fast + cheap for learning
+      max_tokens: 500,
+      messages: [{ role: "user", content: prompt }],
+    });
+
+    const req = https.request(
+      {
+        hostname: "api.anthropic.com",
+        path: "/v1/messages",
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-api-key": ANTHROPIC_API_KEY,
+          "anthropic-version": "2023-06-01",
+          "Content-Length": Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        let d = "";
+        res.on("data", (c) => (d += c));
+        res.on("end", () => {
+          try {
+            const r = JSON.parse(d);
+            const lessons = r.content?.[0]?.text || "";
+            if (lessons) {
+              const header = `# Trading Lessons — PENDING APPROVAL\n# Generated: ${new Date().toISOString().slice(0, 16)} IST\n# Trades analysed: ${allTrades.length}\n#\n# To approve: node live_trader.js --approve-lessons\n# To discard: delete trading_lessons_pending.md\n\n`;
+              fs.writeFileSync(LESSONS_PENDING_FILE, header + lessons, "utf8");
+              log(`🧠 Claude proposed new trading lessons — sent to Telegram for approval`);
+              // Show Claude's proposed lessons in Telegram so you can review
+              const preview =
+                lessons.slice(0, 800) + (lessons.length > 800 ? "\n...(truncated)" : "");
+              notify(
+                `🧠 *Claude wants to update trading rules* (${allTrades.length} trades)\n\n` +
+                  `${preview}\n\n` +
+                  `To approve: \`node live_trader.js --approve-lessons\`\n` +
+                  `To discard: delete \`trading_lessons_pending.md\``,
+              );
+            }
+          } catch {
+            log("⚠️  Could not parse Claude lessons response");
+          }
+          resolve();
+        });
+      },
+    );
+    req.on("error", (err) => {
+      log(`⚠️  learnFromTrades API error: ${err.message}`);
+      resolve();
     });
     req.write(body);
     req.end();
@@ -893,6 +1007,8 @@ async function heartbeat() {
           closedAt: new Date().toISOString(),
         });
         fs.writeFileSync(TRADES_FILE, JSON.stringify(tradeLog, null, 2), "utf8");
+        // Fire-and-forget: ask Claude to analyse all trades and write lessons
+        learnFromTrades().catch(() => {});
       } catch {
         /* trade logging must never crash the bot */
       }
@@ -1375,7 +1491,29 @@ async function heartbeat() {
 
 // ─── ENTRY POINT ──────────────────────────────────────────────────────────────
 
-if (MANAGE_ONLY) {
+const APPROVE_LESSONS = process.argv.includes("--approve-lessons");
+
+if (APPROVE_LESSONS) {
+  // Approve the pending lessons file — moves it to the active lessons file
+  if (!fs.existsSync(LESSONS_PENDING_FILE)) {
+    console.log("No pending lessons to approve.");
+    process.exit(0);
+  }
+  const pending = fs.readFileSync(LESSONS_PENDING_FILE, "utf8");
+  // Strip the PENDING header lines (lines starting with #)
+  const approved = pending
+    .split("\n")
+    .filter((l) => !l.startsWith("#"))
+    .join("\n")
+    .trim();
+  const header = `# Trading Lessons (approved ${new Date().toISOString().slice(0, 10)})\n\n`;
+  fs.writeFileSync(LESSONS_FILE, header + approved, "utf8");
+  fs.unlinkSync(LESSONS_PENDING_FILE);
+  console.log("✅ Lessons approved and saved to trading_lessons.md");
+  console.log("   Claude will use these rules in all future trade confirmations.");
+  notify("✅ *Trading lessons approved* — Claude will apply new rules from next trade");
+  process.exit(0);
+} else if (MANAGE_ONLY) {
   manageOnly().catch((err) => {
     log(`❌ [manage-only] FATAL: ${err.message}`);
     process.exit(1);
