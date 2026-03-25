@@ -95,7 +95,7 @@ function getISTMinutes(unixTs) {
 function getSession(unixTs) {
   const t = getISTMinutes(unixTs);
   if (t >= 750 && t < 930) return "london"; // 12:30–15:30 IST
-  if (t >= 1050 && t <= 1230) return "newyork"; // 17:30–20:30 IST
+  if (t >= 1050 && t <= 1350) return "newyork"; // 17:30–22:30 IST
   return "offhours";
 }
 
@@ -566,7 +566,7 @@ async function runBacktest(dataFile, srcMinutes) {
     const bar = all[i];
     const ds = getDateStr(bar.t);
     const istNow = getISTMinutes(bar.t);
-    const pastSessionClose = istNow > 1230; // after 20:30 IST (NY close)
+    const pastSessionClose = istNow > 1350; // after 22:30 IST (NY close)
 
     if (!daily[ds]) daily[ds] = { losses: 0, trades: 0 };
     const today = daily[ds];
