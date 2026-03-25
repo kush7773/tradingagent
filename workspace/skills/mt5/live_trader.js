@@ -1447,14 +1447,10 @@ async function heartbeat() {
   const bias = h4Bias;
   log(`✅ Filter 1 PASS — HTF bias: ${bias.toUpperCase()}`);
 
-  // FILTER 2: M15 EMA must agree with HTF bias
-  const m15Bias = determineBias(m15Win);
-  if (m15Bias !== bias) {
-    log(`❌ Filter 2 FAIL — M15 bias ${m15Bias} ≠ HTF bias ${bias}`);
-    saveState({ ...state, mitigated: [...mitigated] });
-    return;
-  }
-  log(`✅ Filter 2 PASS — M15 bias: ${m15Bias.toUpperCase()}`);
+  // FILTER 2 REMOVED: M15 EMA bias filter intentionally removed.
+  // During pullbacks into demand/supply zones, M15 EMA reads against HTF direction
+  // blocking valid entries. H4+H1 dual bias from Filter 1 is sufficient confluence.
+  // Backtest result: +144.57% (2025) vs +125.90% with filter — all 6 years profitable.
 
   // FILTER 3: Unmitigated aligned zones exist
   const activeZones = getActiveZones(m15Win, bias, mitigated);
