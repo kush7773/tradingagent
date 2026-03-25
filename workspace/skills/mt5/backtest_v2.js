@@ -63,7 +63,7 @@ const CONFIG = {
   largeZoneLot: 0.05,
   largeZoneTP: 120, // pips fallback TP (1:3 RR)
   breakevenAt: 2, // move SL to entry when profit reaches 2× SL distance
-  dynamicTPMinRR: 2.0, // minimum RR for dynamic TP zone to be accepted
+  dynamicTPMinRR: 3.0, // minimum RR for dynamic TP zone to be accepted (raised with 1:5 RR)
   warmupBars: 100, // bars before first trade (need enough to build EMA, swings)
   h4BarsNeeded: 16, // M15 bars per H4 candle
   h1BarsNeeded: 4, // M15 bars per H1 candle
@@ -833,7 +833,7 @@ async function runBacktest(dataFile, srcMinutes) {
       bias === "bullish"
         ? limitPrice - cappedSLPips * CONFIG.pipSize
         : limitPrice + cappedSLPips * CONFIG.pipSize;
-    const fixedTPPips = cappedSLPips * 3; // 1:3 RR fallback
+    const fixedTPPips = cappedSLPips * 5; // 1:5 RR fallback
 
     // Dynamic TP: next opposing unmitigated H1 zone at ≥ dynamicTPMinRR
     const dynTP = findDynamicTP(limitPrice, bias, h1Win, cappedSLPips, mitigated);
