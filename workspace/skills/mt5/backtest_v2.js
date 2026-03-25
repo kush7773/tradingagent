@@ -51,8 +51,8 @@ const CONFIG = {
   riskPercent: 0.0075, // 0.75% per trade = $75
   maxDailyLosses: 5, // kill switch: no new trades after N losses in a day
   maxTradesPerDay: 2, // max entries per day
-  maxAccountDrawdownPct: 20, // halt if balance drops 20% from peak (loosened — monthly stop is primary guard)
-  maxMonthlyLossPct: 15, // halt for rest of month if balance drops 15% from month-start
+  maxAccountDrawdownPct: 25, // halt if balance drops 25% from peak (allow bad months to recover)
+  maxMonthlyLossPct: 20, // halt for rest of month if balance drops 20% from month-start
   minDisplacementPips: 10, // OB impulse candle must be >= this many pips
   emaDistancePips: 0, // 0 = disabled (distance filter hurt performance — simple close vs EMA is better)
   smallZoneThreshold: 40, // pips — determines lot size tier
@@ -833,7 +833,7 @@ async function runBacktest(dataFile, srcMinutes) {
       bias === "bullish"
         ? limitPrice - cappedSLPips * CONFIG.pipSize
         : limitPrice + cappedSLPips * CONFIG.pipSize;
-    const fixedTPPips = cappedSLPips * 5; // 1:5 RR fallback
+    const fixedTPPips = cappedSLPips * 3; // 1:3 RR fallback
 
     // Dynamic TP: next opposing unmitigated H1 zone at ≥ dynamicTPMinRR
     const dynTP = findDynamicTP(limitPrice, bias, h1Win, cappedSLPips, mitigated);
