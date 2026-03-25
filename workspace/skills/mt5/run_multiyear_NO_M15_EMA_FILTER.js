@@ -270,7 +270,7 @@ async function main() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
   // JSON summary
-  const jsonOut = path.join(DATA_DIR, "BACKTEST_MULTIYEAR_SUMMARY.json");
+  const jsonOut = path.join(DATA_DIR, "BACKTEST_MULTIYEAR_SUMMARY_NO_M15_EMA_FILTER.json");
   fs.writeFileSync(jsonOut, JSON.stringify(results, null, 2), "utf8");
 
   // Excel CSV — one row per year
@@ -326,11 +326,11 @@ async function main() {
         r.killSwitchDate || "",
       ].join(",");
     });
-  const excelOut = path.join(DATA_DIR, "BACKTEST_MULTIYEAR_EXCEL.csv");
+  const excelOut = path.join(DATA_DIR, "BACKTEST_MULTIYEAR_EXCEL_NO_M15_EMA_FILTER.csv");
   fs.writeFileSync(excelOut, [excelHeaders.join(","), ...excelRows].join("\n"), "utf8");
 
   // Per-trade Excel — all trades across all years, 19 columns
-  const allTradesOut = path.join(DATA_DIR, "BACKTEST_ALL_TRADES.csv");
+  const allTradesOut = path.join(DATA_DIR, "BACKTEST_ALL_TRADES_NO_M15_EMA_FILTER.csv");
   writeExcelCSV(allTrades, allTradesOut);
 
   console.log("═══════════════════════════════════════════════════════════════════");
