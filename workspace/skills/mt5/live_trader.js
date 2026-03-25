@@ -104,6 +104,32 @@ const TIMEOUT_MS = 15000;
 const LOCK_FILE = path.join(MT5_COMMON, "openclaw_lock");
 const LOCK_WAIT_MS = 8000; // wait up to 8s for lock to release
 
+// Heartbeat-level lock — prevents two heartbeat instances running at the same time.
+// If a heartbeat is already running, the new one exits immediately (no duplicate orders).
+const HEARTBEAT_LOCK_FILE = path.join(DATA_DIR, "heartbeat_running.lock");
+const HEARTBEAT_MAX_AGE_MS = 55000; // 55s — steal lock if previous crashed without releasing
+
+function acquireHeartbeatLock() {
+  try {
+    // If lock file exists, check if it's stale (crashed process)
+    if (fs.existsSync(HEARTBEAT_LOCK_FILE)) {
+      const age = Date.now() - fs.statSync(HEARTBEAT_LOCK_FILE).mtimeMs;
+      if (age < HEARTBEAT_MAX_AGE_MS) return false; // another instance is running
+      // Stale lock — steal it
+    }
+    fs.writeFileSync(HEARTBEAT_LOCK_FILE, String(process.pid), { flag: "w" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function releaseHeartbeatLock() {
+  try {
+    fs.unlinkSync(HEARTBEAT_LOCK_FILE);
+  } catch {}
+}
+
 async function acquireLock() {
   const deadline = Date.now() + LOCK_WAIT_MS;
   while (Date.now() < deadline) {
@@ -980,6 +1006,19 @@ async function manageOnly() {
 }
 
 async function heartbeat() {
+  // Prevent duplicate orders from two heartbeat instances running simultaneously
+  if (!acquireHeartbeatLock()) {
+    log("⏭️  Heartbeat skipped — another instance is already running");
+    return;
+  }
+  try {
+    await _heartbeat();
+  } finally {
+    releaseHeartbeatLock();
+  }
+}
+
+async function _heartbeat() {
   log(`\n${"─".repeat(60)}`);
   log(`Heartbeat START${DRY_RUN ? " [DRY-RUN]" : ""}`);
 
