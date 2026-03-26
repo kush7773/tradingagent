@@ -1,8 +1,0 @@
-{
-  "minDisplacementPips": 20,
-  "minFVGPips": 5,
-  "minSLPips": 15,
-  "newYorkEndTime": "22:30",
-  "tradeStartTime": "13:00",
-  "scanStartTime": "10:00"
-}

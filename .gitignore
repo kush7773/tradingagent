@@ -133,6 +133,7 @@ workspace/data/live_trader.log
 workspace/data/heartbeat_running.lock
 workspace/data/news_cache.json
 workspace/data/tg_bot_offset.json
+workspace/data/live_config.json
 workspace/data/live_trades.json
 workspace/data/LIVE_TRADES.csv
 workspace/data/BACKTEST_ALL_TRADES.csv
