@@ -123,6 +123,10 @@ dist/protocol.schema.json
 # Synthing
 **/.stfolder/
 
+# Trading bot historical data CSVs (large files, stored outside repo)
+workspace/data/XAUUSD_M15_*.csv
+workspace/data/DAT_ASCII_*.csv
+
 # Trading bot runtime data (VPS-only, never commit)
 workspace/data/live_state.json
 workspace/data/live_trader.log
