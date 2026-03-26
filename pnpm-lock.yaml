@@ -102,6 +102,12 @@ importers:
       croner:
         specifier: ^10.0.1
         version: 10.0.1
+      csv-parser:
+        specifier: ^3.2.0
+        version: 3.2.0
+      csv-writer:
+        specifier: ^1.6.0
+        version: 1.6.0
       discord-api-types:
         specifier: ^0.38.40
         version: 0.38.40
@@ -150,6 +156,9 @@ importers:
       node-edge-tts:
         specifier: ^1.2.10
         version: 1.2.10
+      node-fetch:
+        specifier: ^3.3.2
+        version: 3.3.2
       node-llama-cpp:
         specifier: 3.16.2
         version: 3.16.2(typescript@5.9.3)
@@ -3726,6 +3735,14 @@ packages:
 
   cssom@0.5.0:
     resolution: {integrity: sha512-iKuQcq+NdHqlAcwUY0o/HL69XQrUaQdMjmStJ8JFmUaiiQErlhrmuigkg/CU4E2J0IyUKUrMAgl36TvN67MqTw==}
+
+  csv-parser@3.2.0:
+    resolution: {integrity: sha512-fgKbp+AJbn1h2dcAHKIdKNSSjfp43BZZykXsCjzALjKy80VXQNHPFJ6T9Afwdzoj24aMkq8GwDS7KGcDPpejrA==}
+    engines: {node: '>= 10'}
+    hasBin: true
+
+  csv-writer@1.6.0:
+    resolution: {integrity: sha512-NOx7YDFWEsM/fTRAJjRpPp8t+MKRVvniAg9wQlUKx20MFrPs73WLJhFf5iteqrxNYnsy924K3Iroh3yNHeYd2g==}
 
   curve25519-js@0.0.4:
     resolution: {integrity: sha512-axn2UMEnkhyDUPWOwVKBMVIzSQy2ejH2xRGy1wq81dqRwApXfIzfbE3hIX0ZRFBIihf/KDqK158DLwESu4AK1w==}
@@ -9821,6 +9838,10 @@ snapshots:
   css-what@6.2.2: {}
 
   cssom@0.5.0: {}
+
+  csv-parser@3.2.0: {}
+
+  csv-writer@1.6.0: {}
 
   curve25519-js@0.0.4: {}
 

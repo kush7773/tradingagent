@@ -1423,9 +1423,12 @@ async function _heartbeat() {
   const dailyDD = ((today.startBal - mt5Balance) / today.startBal) * 100;
   if (dailyDD >= 4) {
     log(`🛑 Daily DD limit hit — down ${dailyDD.toFixed(2)}% today (limit 4%)`);
-    notify(
-      `🛑 *Daily DD Limit* | Down ${dailyDD.toFixed(2)}% today | Trading paused until tomorrow`,
-    );
+    if (!today.dailyDDNotified) {
+      today.dailyDDNotified = true;
+      notify(
+        `🛑 *Daily DD Limit* | Down ${dailyDD.toFixed(2)}% today | Trading paused until tomorrow`,
+      );
+    }
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
