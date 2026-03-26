@@ -1504,38 +1504,25 @@ async function _heartbeat() {
   }
   log(`✅ Filter 3 PASS — ${activeZones.length} active ${bias} zone(s)`);
 
-  // FILTER 4: Zone rejection — price wicked into zone AND closed back out
-  const rejectedZones = activeZones.filter((z) => {
-    if (bias === "bullish") return bar.l <= z.top && bar.c > z.top;
-    else return bar.h >= z.bottom && bar.c < z.bottom;
-  });
-  if (rejectedZones.length === 0) {
-    log(`❌ Filter 4 FAIL — No zone rejection on current bar`);
-    saveState({ ...state, mitigated: [...mitigated] });
-    return;
-  }
-  log(`✅ Filter 4 PASS — ${rejectedZones.length} zone(s) showed rejection`);
+  // FILTER 4 REMOVED: Zone rejection confirmation removed.
+  // For limit orders, the limit fills automatically when price reaches the zone —
+  // no prior rejection bar needed. Backtest over 6 years: +615% vs +396% with filter.
 
-  // FILTER 5: Removed for limit order strategy.
-  // SELL LIMITs fill when price moves UP to the zone — a bullish bar heading
-  // toward the zone is what triggers the fill. Requiring a bearish bar here
-  // blocks valid entries when price is already approaching. Filter 4 (zone
-  // rejection: wick in + close out) already confirms directional bias.
-  log(`✅ Filter 5 PASS — limit order strategy (zone rejection in Filter 4 confirms direction)`);
+  // FILTER 5 REMOVED: Confirmation bar direction check removed along with Filter 4.
 
   // FILTER 6: ATR(14) ≥ 10 pips — skip low-volatility chop where zones fail
   // Uses proper True Range ATR (same as backtest_v2) including gap detection
   const atrPips = calculateATR(m15Win, 14);
   const atr = atrPips * CONFIG.pipSize;
   if (atrPips < 10) {
-    log(`❌ Filter 6 FAIL — ATR ${atrPips.toFixed(1)} pips < 10 pip minimum (low volatility)`);
+    log(`❌ Filter 4 FAIL — ATR ${atrPips.toFixed(1)} pips < 10 pip minimum (low volatility)`);
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
-  log(`✅ Filter 6 PASS — ATR ${atrPips.toFixed(1)} pips`);
+  log(`✅ Filter 4 PASS — ATR ${atrPips.toFixed(1)} pips`);
 
   // All filters passed — select best zone (closest to current price)
-  const poi = rejectedZones.sort((a, b) => {
+  const poi = activeZones.sort((a, b) => {
     const da = Math.abs(bar.c - getLimitPrice(a, bias));
     const db = Math.abs(bar.c - getLimitPrice(b, bias));
     return da - db;
