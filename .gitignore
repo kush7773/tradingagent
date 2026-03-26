@@ -133,10 +133,15 @@ workspace/data/live_trader.log
 workspace/data/heartbeat_running.lock
 workspace/data/news_cache.json
 workspace/data/tg_bot_offset.json
+workspace/data/live_trades.json
+workspace/data/LIVE_TRADES.csv
 workspace/data/BACKTEST_ALL_TRADES.csv
 workspace/data/BACKTEST_MULTIYEAR_SUMMARY.json
 workspace/data/BACKTEST_MULTIYEAR_EXCEL.csv
 workspace/data/BACKTEST_ALL_TRADES_NO_M15_EMA_FILTER.csv
 workspace/data/BACKTEST_MULTIYEAR_EXCEL_NO_M15_EMA_FILTER.csv
 workspace/data/BACKTEST_MULTIYEAR_SUMMARY_NO_M15_EMA_FILTER.json
+workspace/data/BACKTEST_ALL_TRADES_NO_M15_NO_REJECTION.csv
+workspace/data/BACKTEST_MULTIYEAR_EXCEL_NO_M15_NO_REJECTION.csv
+workspace/data/BACKTEST_MULTIYEAR_SUMMARY_NO_M15_NO_REJECTION.json
 openclaw-deploy.zip
