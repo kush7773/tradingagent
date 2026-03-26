@@ -1303,8 +1303,9 @@ async function _heartbeat() {
         today.trades++;
         mitigated.add(state.pendingOrder.zoneKeyRef);
         notify(
-          `⚡ *Order Filled* | ${CONFIG.symbol} ${state.pendingOrder.type.toUpperCase()} | ` +
-            `Entry: ${filled.open} | SL: ${state.pendingOrder.sl} | TP: ${state.pendingOrder.tp} | ` +
+          `⚡ *Order Filled* | #${filled.ticket}\n` +
+            `${CONFIG.symbol} ${state.pendingOrder.type.replace("_limit", "").toUpperCase()} | Zone: ${state.pendingOrder.zoneType}\n` +
+            `Entry: ${Number(filled.open).toFixed(2)} | SL: ${Number(state.pendingOrder.sl).toFixed(2)} | TP: ${Number(state.pendingOrder.tp).toFixed(2)}\n` +
             `Lot: ${state.pendingOrder.lot} | Session: ${state.pendingOrder.session.toUpperCase()}`,
         );
       } else {
@@ -1658,10 +1659,14 @@ async function _heartbeat() {
     setupBar: bar.t,
   };
 
+  const rrRatio = (Math.abs(tp - limitPrice) / (cappedSLPips * CONFIG.pipSize)).toFixed(1);
   notify(
-    `⏳ *Limit Order Set* | ${CONFIG.symbol} ${orderType.toUpperCase()} | ` +
-      `Entry: ${limitPrice.toFixed(5)} | SL: ${sl.toFixed(5)} | TP: ${tp.toFixed(5)} | ` +
-      `Lot: ${lot} | Zone: ${zoneLabel} | Session: ${session.toUpperCase()} | TP Type: ${tpType}`,
+    `⏳ *Limit Order Placed* | #${ticket}\n` +
+      `${CONFIG.symbol} ${bias.toUpperCase()} | Zone: ${zoneLabel}\n` +
+      `Entry: ${limitPrice.toFixed(2)} | SL: ${sl.toFixed(2)} | TP: ${tp.toFixed(2)}\n` +
+      `RR: 1:${rrRatio} | SL: ${cappedSLPips.toFixed(1)} pips | Lot: ${lot} | Risk: $${riskAmount.toFixed(0)}\n` +
+      `Session: ${session.toUpperCase()} | TP Type: ${tpType}\n` +
+      `🤖 ${confirmation.reason}`,
   );
 
   saveState({ ...state, mitigated: [...mitigated] });
