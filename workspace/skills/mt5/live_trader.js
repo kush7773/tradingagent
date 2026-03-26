@@ -1373,15 +1373,18 @@ async function _heartbeat() {
       state.pendingOrder = null;
       notify(`🕐 *Order Cancelled* | Session ended before fill`);
     } else {
-      // Check zone mitigation: if price closed through our zone → cancel
-      const m15Win = all.slice(Math.max(0, all.length - 101));
-      const allFVGs = identifyFVGs(m15Win);
-      const allOBs = identifyOrderBlocks(m15Win);
-      updateMitigation(bar, [...allFVGs, ...allOBs], mitigated);
+      // Check zone mitigation: price closed THROUGH the zone (gap scenario) → cancel
+      // Use zone price levels directly — NOT the mitigated set, because the zone
+      // was already added to mitigated at placement to prevent re-entry.
+      const order = state.pendingOrder;
+      const zonePriceBreached =
+        order.type === "sell_limit"
+          ? bar.c > order.zoneTop // price closed above the entire bear zone
+          : bar.c < order.zoneBottom; // price closed below the entire bull zone
 
-      if (mitigated.has(state.pendingOrder.zoneKeyRef)) {
-        log(`⚠️  Zone mitigated — cancelling pending order #${state.pendingOrder.ticket}`);
-        if (!DRY_RUN) await cancelOrder(state.pendingOrder.ticket);
+      if (zonePriceBreached) {
+        log(`⚠️  Zone mitigated — cancelling pending order #${order.ticket}`);
+        if (!DRY_RUN) await cancelOrder(order.ticket);
         state.pendingOrder = null;
         notify(`⚠️ *Order Cancelled* | Zone mitigated before fill`);
       }
@@ -1656,6 +1659,8 @@ async function _heartbeat() {
     session,
     zoneKeyRef: zoneKey(poi),
     zoneType: poi.type,
+    zoneTop: poi.top,
+    zoneBottom: poi.bottom,
     setupBar: bar.t,
   };
 
