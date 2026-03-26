@@ -259,7 +259,7 @@ function notify(msg) {
   // Fire-and-forget — Telegram errors must never crash the trader
   // Uses execFileSync (no shell) to avoid shell injection from $ signs, backticks, etc.
   try {
-    execFileSync("node", [TELEGRAM_SCRIPT, msg], { timeout: 8000 });
+    execFileSync(process.execPath, [TELEGRAM_SCRIPT, msg], { timeout: 8000 });
   } catch {
     /* silently ignore */
   }
