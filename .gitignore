@@ -122,3 +122,17 @@ dist/protocol.schema.json
 
 # Synthing
 **/.stfolder/
+
+# Trading bot runtime data (VPS-only, never commit)
+workspace/data/live_state.json
+workspace/data/live_trader.log
+workspace/data/heartbeat_running.lock
+workspace/data/news_cache.json
+workspace/data/tg_bot_offset.json
+workspace/data/BACKTEST_ALL_TRADES.csv
+workspace/data/BACKTEST_MULTIYEAR_SUMMARY.json
+workspace/data/BACKTEST_MULTIYEAR_EXCEL.csv
+workspace/data/BACKTEST_ALL_TRADES_NO_M15_EMA_FILTER.csv
+workspace/data/BACKTEST_MULTIYEAR_EXCEL_NO_M15_EMA_FILTER.csv
+workspace/data/BACKTEST_MULTIYEAR_SUMMARY_NO_M15_EMA_FILTER.json
+openclaw-deploy.zip
