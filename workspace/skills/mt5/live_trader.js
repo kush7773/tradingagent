@@ -1118,6 +1118,8 @@ async function _heartbeat() {
   const today = state.daily[ds];
   // Backfill startBal if missing (first run after upgrade)
   if (!today.startBal) today.startBal = mt5Balance;
+  // Per-day rejected zones (Claude-rejected) — reset automatically with each new day
+  if (!today.rejectedZones) today.rejectedZones = [];
 
   // Prune daily entries older than 7 days to prevent state file bloat
   const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().slice(0, 10);
@@ -1499,7 +1501,9 @@ async function _heartbeat() {
   // Backtest result: +144.57% (2025) vs +125.90% with filter — all 6 years profitable.
 
   // FILTER 3: Unmitigated aligned zones exist
-  const activeZones = getActiveZones(m15Win, bias, mitigated);
+  const allActiveZones = getActiveZones(m15Win, bias, mitigated);
+  // Also exclude zones Claude already rejected today (day-scoped, resets at midnight)
+  const activeZones = allActiveZones.filter((z) => !today.rejectedZones.includes(zoneKey(z)));
   if (activeZones.length === 0) {
     log(`❌ Filter 3 FAIL — No active unmitigated ${bias} zones`);
     saveState({ ...state, mitigated: [...mitigated] });
@@ -1625,8 +1629,9 @@ async function _heartbeat() {
     notify(
       `🤖 *Claude Rejected Trade* | ${zoneLabel} ${bias.toUpperCase()} | ${confirmation.reason}`,
     );
-    // Mark zone as mitigated so the bot doesn't retry the same zone every heartbeat
-    mitigated.add(zoneKey(poi));
+    // Block zone for today only (resets at midnight) — not permanent mitigation,
+    // so the same zone can be traded again tomorrow if conditions improve.
+    today.rejectedZones.push(zoneKey(poi));
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
