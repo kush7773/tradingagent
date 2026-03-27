@@ -1625,6 +1625,8 @@ async function _heartbeat() {
     notify(
       `🤖 *Claude Rejected Trade* | ${zoneLabel} ${bias.toUpperCase()} | ${confirmation.reason}`,
     );
+    // Mark zone as mitigated so the bot doesn't retry the same zone every heartbeat
+    mitigated.add(zoneKey(poi));
     saveState({ ...state, mitigated: [...mitigated] });
     return;
   }
