@@ -95,7 +95,7 @@ function getISTMinutes(unixTs) {
 function getSession(unixTs) {
   const t = getISTMinutes(unixTs);
   if (t >= 750 && t < 930) return "london"; // 12:30–15:30 IST
-  if (t >= 1050 && t <= 1350) return "newyork"; // 17:30–22:30 IST
+  if (t >= 930 && t <= 1350) return "newyork"; // 15:30–22:30 IST (matches live_trader.js)
   return "offhours";
 }
 
