@@ -1539,8 +1539,9 @@ async function _heartbeat() {
   const slBuffer = 3 * CONFIG.pipSize;
   const smartSL = bias === "bullish" ? poi.bottom - slBuffer : poi.top + slBuffer;
   const slPips = Math.abs(limitPrice - smartSL) / CONFIG.pipSize;
-  // Use CONFIG.minSLPips / CONFIG.maxSLPips so live_config.json overrides apply
-  const cappedSLPips = Math.min(CONFIG.maxSLPips, Math.max(CONFIG.minSLPips, slPips));
+  // Dynamic max SL = ATR(14) × maxSLAtrMultiplier — scales with volatility
+  const dynamicMaxSL = Math.round(atrPips * CONFIG.maxSLAtrMultiplier);
+  const cappedSLPips = Math.min(dynamicMaxSL, Math.max(CONFIG.minSLPips, slPips));
 
   // Risk = riskPercent % of live MT5 balance (scales with account size)
   // e.g. $100k × 0.75% = $750 risk per trade

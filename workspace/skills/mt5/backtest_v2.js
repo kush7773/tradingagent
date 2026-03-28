@@ -69,7 +69,7 @@ const CONFIG = {
   h1BarsNeeded: 4, // M15 bars per H1 candle
   minFVGPips: 3, // minimum FVG gap size in pips
   minSLPips: 10, // floor for SL cap (raise to filter tiny zones)
-  maxSLPips: 50, // ceiling for SL cap
+  maxSLAtrMultiplier: 0.5, // dynamic max SL = ATR(14) × this (replaces fixed maxSLPips)
   bosLookback: 20, // M15 bars to look back for BOS
   proximityPips: 30, // pips proximity to zone for limit placement
   emaPeriod: 20, // EMA period for bias determination
