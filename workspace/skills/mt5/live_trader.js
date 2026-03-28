@@ -44,20 +44,24 @@ import {
 
 /**
  * Live session windows (IST) — overrides backtest_v2 getSession():
- *   prescan  : 10:00–12:30 IST  → scan + log setups, no order placement
+ *   prescan  : 10:00–12:30 IST  → scan + notify setups, no new orders, manages open trades
  *   london   : 12:30–15:30 IST  → full trading
- *   gap      : 15:30–17:30 IST  → NO TRADING (London close / pre-NY chop)
+ *   prescan  : 15:30–17:30 IST  → scan + notify setups, no new orders, manages open trades
  *   newyork  : 17:30–22:30 IST  → full trading
- *   offhours : 22:30–10:00 IST  → no scanning
+ *   offhours : 22:30–10:00 IST  → no scanning (open trades still managed)
  * Session close (pending orders cancelled): 22:30 IST
  *
- * 6-year backtest: NY starting 17:30 outperforms 15:30 start (~$1.27M vs ~$1.03M compounded)
- * The 15:30–17:30 window is London close chop — lower quality setups.
+ * Note: open trade management + pending order management runs on EVERY heartbeat
+ * regardless of session. The session gate only controls NEW order placement.
+ *
+ * 6-year backtest: NY starting 17:30 outperforms 15:30 (~$1.27M vs ~$1.03M compounded)
+ * The 15:30–17:30 window is London close chop — prescan only, orders deferred to 17:30.
  */
 function getSession(unixTs) {
   const t = getISTMinutes(unixTs);
-  if (t >= 600 && t < 750) return "prescan"; // 10:00–12:30 IST
+  if (t >= 600 && t < 750) return "prescan"; // 10:00–12:30 IST (morning pre-London)
   if (t >= 750 && t < 930) return "london"; // 12:30–15:30 IST
+  if (t >= 930 && t < 1050) return "prescan"; // 15:30–17:30 IST (pre-NY prescan)
   if (t >= 1050 && t <= 1350) return "newyork"; // 17:30–22:30 IST
   return "offhours";
 }
