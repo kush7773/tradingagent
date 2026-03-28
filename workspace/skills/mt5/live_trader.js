@@ -44,17 +44,21 @@ import {
 
 /**
  * Live session windows (IST) — overrides backtest_v2 getSession():
- *   prescan  : 10:00–12:29 IST  → scan + log setups, no order placement
- *   london   : 12:30–15:29 IST  → full trading
- *   newyork  : 15:30–22:30 IST  → full trading (no gap vs backtest)
+ *   prescan  : 10:00–12:30 IST  → scan + log setups, no order placement
+ *   london   : 12:30–15:30 IST  → full trading
+ *   gap      : 15:30–17:30 IST  → NO TRADING (London close / pre-NY chop)
+ *   newyork  : 17:30–22:30 IST  → full trading
  *   offhours : 22:30–10:00 IST  → no scanning
- * Session close (trades + pending orders cancelled): 22:30 IST
+ * Session close (pending orders cancelled): 22:30 IST
+ *
+ * 6-year backtest: NY starting 17:30 outperforms 15:30 start (~$1.27M vs ~$1.03M compounded)
+ * The 15:30–17:30 window is London close chop — lower quality setups.
  */
 function getSession(unixTs) {
   const t = getISTMinutes(unixTs);
   if (t >= 600 && t < 750) return "prescan"; // 10:00–12:30 IST
   if (t >= 750 && t < 930) return "london"; // 12:30–15:30 IST
-  if (t >= 930 && t <= 1350) return "newyork"; // 15:30–22:30 IST
+  if (t >= 1050 && t <= 1350) return "newyork"; // 17:30–22:30 IST
   return "offhours";
 }
 import { isNewsBlocked } from "./news_filter.js";
