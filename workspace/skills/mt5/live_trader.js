@@ -1030,6 +1030,9 @@ async function _heartbeat() {
   log(`\n${"─".repeat(60)}`);
   log(`Heartbeat START${DRY_RUN ? " [DRY-RUN]" : ""}`);
 
+  // ── Check Telegram lesson approval/discard buttons ────────────────────────
+  await checkTelegramLessonApproval().catch(() => {});
+
   // ── Reset command ────────────────────────────────────────────────────────
   if (RESET) {
     saveState(defaultState());
