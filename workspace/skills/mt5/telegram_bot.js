@@ -26,6 +26,8 @@ const TRADES_FILE = path.join(DATA_DIR, "live_trades.json");
 const LOG_FILE = path.join(DATA_DIR, "live_trader.log");
 const OFFSET_FILE = path.join(DATA_DIR, "tg_bot_offset.json");
 const SECRETS_FILE = path.join(DATA_DIR, "secrets.json");
+const LESSONS_FILE = path.join(DATA_DIR, "trading_lessons.md");
+const LESSONS_PENDING_FILE = path.join(DATA_DIR, "trading_lessons_pending.md");
 
 // MT5 file bridge paths
 const MT5_COMMON =
@@ -94,6 +96,10 @@ function telegramRequest(method, params = {}) {
 
 function sendTelegram(text) {
   return telegramRequest("sendMessage", { chat_id: CHAT_ID, text, parse_mode: "Markdown" });
+}
+
+function answerCallback(callbackQueryId, text) {
+  return telegramRequest("answerCallbackQuery", { callback_query_id: callbackQueryId, text });
 }
 
 // ── MT5 Bridge ────────────────────────────────────────────────────────────────
@@ -344,7 +350,7 @@ async function main() {
     updatesResult = await telegramRequest("getUpdates", {
       offset,
       timeout: 5,
-      allowed_updates: ["message"],
+      allowed_updates: ["message", "callback_query"],
     });
   } catch (err) {
     console.error("Telegram getUpdates failed:", err.message);
@@ -353,20 +359,57 @@ async function main() {
 
   if (!updatesResult.ok || !updatesResult.result?.length) return;
 
-  // Fetch MT5 context once for all messages
-  const mt5 = await getMT5Status();
-  const state = loadJSON(STATE_FILE, {});
-  const context = {
-    balance: mt5.balance?.balance,
-    openTrade: state.openTrade,
-    pendingOrder: state.pendingOrder,
-    mt5Positions: mt5.positions || [],
-    mt5Orders: mt5.orders || [],
-  };
+  // Fetch MT5 context once (only if there are message updates)
+  const hasMessages = updatesResult.result.some((u) => u.message);
+  const mt5 = hasMessages ? await getMT5Status() : null;
+  const state = hasMessages ? loadJSON(STATE_FILE, {}) : null;
+  const context = hasMessages
+    ? {
+        balance: mt5.balance?.balance,
+        openTrade: state.openTrade,
+        pendingOrder: state.pendingOrder,
+        mt5Positions: mt5.positions || [],
+        mt5Orders: mt5.orders || [],
+      }
+    : null;
 
   for (const update of updatesResult.result) {
     offset = update.update_id + 1;
 
+    // ── Inline button callbacks (lesson approve / discard) ──────────────────
+    const cb = update.callback_query;
+    if (cb && String(cb.message?.chat?.id) === CHAT_ID) {
+      if (cb.data === "approve_lessons") {
+        try {
+          const pending = fs.readFileSync(LESSONS_PENDING_FILE, "utf8");
+          const approved = pending
+            .split("\n")
+            .filter((l) => !l.startsWith("#"))
+            .join("\n")
+            .trim();
+          const header = `# Trading Lessons (approved ${new Date().toISOString().slice(0, 10)})\n\n`;
+          fs.writeFileSync(LESSONS_FILE, header + approved, "utf8");
+          fs.unlinkSync(LESSONS_PENDING_FILE);
+          await answerCallback(cb.id, "✅ Lessons approved!").catch(() => {});
+          await sendTelegram(
+            "✅ *Trading lessons approved* — Claude will apply new rules from next trade",
+          );
+        } catch {
+          await answerCallback(cb.id, "Error — check logs").catch(() => {});
+        }
+      } else if (cb.data === "discard_lessons") {
+        try {
+          if (fs.existsSync(LESSONS_PENDING_FILE)) fs.unlinkSync(LESSONS_PENDING_FILE);
+          await answerCallback(cb.id, "❌ Lessons discarded").catch(() => {});
+          await sendTelegram("❌ *Trading lessons discarded* — current rules unchanged");
+        } catch {
+          await answerCallback(cb.id, "Already discarded").catch(() => {});
+        }
+      }
+      continue;
+    }
+
+    // ── Regular messages ────────────────────────────────────────────────────
     const msg = update.message;
     if (!msg || String(msg.chat?.id) !== CHAT_ID) continue;
 
