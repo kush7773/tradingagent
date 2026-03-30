@@ -587,7 +587,8 @@ ${memoryLessons || "No lessons recorded yet."}
 ═══════════════════════════════════════
 DECISION FRAMEWORK:
 - APPROVE if: Setup is clean, RR ≥ 1:2, session has positive WR, account is healthy
-- REJECT if: 3+ consecutive losses AND trailing DD > 5%, or session WR < 30% on 5+ trades, or ATR suggests extreme volatility (> 50 pips = news spike)
+- REJECT if: session WR < 30% on 5+ trades, or ATR suggests extreme volatility (> 50 pips = news spike)
+- NOTE: Consecutive losses are shown for context — use your judgment on whether the streak reflects a structural market issue or just bad luck
 - DEFAULT: Bias toward APPROVAL — the 7-filter strategy is backtested profitable
 
 Respond in this EXACT format (no other text):
