@@ -591,6 +591,11 @@ DECISION FRAMEWORK:
 - NOTE: Consecutive losses are shown for context — use your judgment on whether the streak reflects a structural market issue or just bad luck
 - DEFAULT: Bias toward APPROVAL — the 7-filter strategy is backtested profitable
 
+IMPORTANT OVERRIDES (do not violate these):
+- DO NOT reject based on ATR being large relative to SL — the dynamic SL already accounts for volatility, this is by design
+- DO NOT reject based on session WR if fewer than 20 trades in that session — the sample is too small to be meaningful, treat it as no data
+- DO NOT reject because a zone type has no historical data — new zone types are valid, the 7 filters already validated the setup
+
 Respond in this EXACT format (no other text):
 DECISION: YES or NO
 REASON: one sentence
