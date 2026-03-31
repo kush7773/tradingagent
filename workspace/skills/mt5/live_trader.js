@@ -587,7 +587,7 @@ ${memoryLessons || "No lessons recorded yet."}
 ═══════════════════════════════════════
 DECISION FRAMEWORK:
 - APPROVE if: Setup is clean, RR ≥ 1:2, session has positive WR, account is healthy
-- REJECT if: session WR < 30% on 5+ trades
+- REJECT if: session WR < 30% on 20+ trades
 - NOTE: Consecutive losses are shown for context — use your judgment on whether the streak reflects a structural market issue or just bad luck
 - DEFAULT: Bias toward APPROVAL — the 7-filter strategy is backtested profitable
 
