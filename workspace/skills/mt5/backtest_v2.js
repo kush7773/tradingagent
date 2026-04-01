@@ -49,7 +49,7 @@ const CONFIG = {
   pipSize: 0.1, // 1 pip = $0.10 price move on XAUUSD
   startingBalance: 10000,
   riskPercent: 0.0075, // 0.75% per trade = $75
-  maxDailyLosses: 5, // kill switch: no new trades after N losses in a day
+  maxDailyLosses: 2, // stop day after 2 SL hits (mirrors STOP_AFTER_2_DAILY_SL backtest variant)
   maxTradesPerDay: 2, // max entries per day
   maxAccountDrawdownPct: 25, // halt if balance drops 25% from peak (allow bad months to recover)
   maxMonthlyLossPct: 20, // halt for rest of month if balance drops 20% from month-start

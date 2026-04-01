@@ -1328,7 +1328,39 @@ async function _heartbeat() {
             `Lot: ${state.pendingOrder.lot} | Session: ${state.pendingOrder.session.toUpperCase()}`,
         );
       } else {
-        log(`❌ Pending order #${state.pendingOrder.ticket} cancelled or expired`);
+        // Order gone from mt5Orders AND no matching position — either cancelled OR it
+        // filled+closed faster than our heartbeat (common on fast SL hits).
+        // Distinguish using balance: a real fill changes the balance; a cancel doesn't.
+        const balBefore = state.pendingOrder.balanceBefore ?? state.balance;
+        const missedPnl = mt5Balance - balBefore;
+        if (Math.abs(missedPnl) > 1) {
+          // Balance changed — trade filled and closed between heartbeats
+          const missedResult = missedPnl > 0 ? "WIN" : "LOSS";
+          log(
+            `⚠️ Heartbeat gap: order #${state.pendingOrder.ticket} filled+closed before next scan | ${missedResult} | P&L: $${missedPnl.toFixed(2)}`,
+          );
+          today.trades++;
+          if (missedResult === "LOSS") {
+            today.losses++;
+            state.consecLosses++;
+          } else {
+            state.consecLosses = 0;
+          }
+          // Update peak/DD
+          if (mt5Balance > state.peakBal) {
+            state.peakBal = mt5Balance;
+            state.peakBalDate = ds;
+          }
+          notify(
+            `⚠️ *Missed Trade Detected* | ${missedResult} | P&L: $${missedPnl >= 0 ? "+" : ""}${missedPnl.toFixed(2)}\n` +
+              `Order #${state.pendingOrder.ticket} filled+closed between heartbeats\n` +
+              `Trades today: ${today.trades} | Losses today: ${today.losses}`,
+          );
+        } else {
+          log(
+            `❌ Pending order #${state.pendingOrder.ticket} cancelled or expired (no balance change)`,
+          );
+        }
       }
       state.pendingOrder = null;
     } else {
@@ -1677,6 +1709,7 @@ async function _heartbeat() {
     zoneTop: poi.top,
     zoneBottom: poi.bottom,
     setupBar: bar.t,
+    balanceBefore: mt5Balance, // snapshot so we can detect fast fill+close between heartbeats
   };
 
   const rrRatio = (Math.abs(tp - limitPrice) / (cappedSLPips * CONFIG.pipSize)).toFixed(1);
