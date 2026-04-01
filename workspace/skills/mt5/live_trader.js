@@ -586,14 +586,13 @@ ${memoryLessons || "No lessons recorded yet."}
 
 ═══════════════════════════════════════
 DECISION FRAMEWORK:
-- APPROVE if: Setup is clean, RR ≥ 1:2, session has positive WR, account is healthy
-- REJECT if: session WR < 30% on 20+ trades
+- APPROVE if: Setup is clean, RR ≥ 1:2, account is healthy
 - NOTE: Consecutive losses are shown for context — use your judgment on whether the streak reflects a structural market issue or just bad luck
 - DEFAULT: Bias toward APPROVAL — the 7-filter strategy is backtested profitable
 
 IMPORTANT OVERRIDES (do not violate these):
 - DO NOT reject based on ATR being large relative to SL — the dynamic SL already accounts for volatility, this is by design
-- DO NOT reject based on session WR if fewer than 20 trades in that session — the sample is too small to be meaningful, treat it as no data
+- DO NOT reject based on session or zone-type win rate — live sample sizes are too small to be statistically meaningful
 - DO NOT reject because a zone type has no historical data — new zone types are valid, the 7 filters already validated the setup
 
 Respond in this EXACT format (no other text):
