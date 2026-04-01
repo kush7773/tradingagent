@@ -2,7 +2,7 @@
  * live_trader.js — Live Trading Heartbeat (backtest_v2 strategy)
  *
  * Runs ONE heartbeat cycle of the exact backtest_v2.js strategy against live MT5 data.
- * Schedule this with Windows Task Scheduler every 7 minutes.
+ * Schedule this with Windows Task Scheduler every 1 minute.
  *
  * Architecture:
  *   - Fetches live M15 candles from MT5 via file bridge (mt5_server.mq5)
@@ -1327,38 +1327,97 @@ async function _heartbeat() {
             `Lot: ${state.pendingOrder.lot} | Session: ${state.pendingOrder.session.toUpperCase()}`,
         );
       } else {
-        // Order gone from mt5Orders AND no matching position — either cancelled OR it
-        // filled+closed faster than our heartbeat (common on fast SL hits).
-        // Distinguish using balance: a real fill changes the balance; a cancel doesn't.
-        const balBefore = state.pendingOrder.balanceBefore ?? state.balance;
-        const missedPnl = mt5Balance - balBefore;
-        if (Math.abs(missedPnl) > 1) {
-          // Balance changed — trade filled and closed between heartbeats
-          const missedResult = missedPnl > 0 ? "WIN" : "LOSS";
-          log(
-            `⚠️ Heartbeat gap: order #${state.pendingOrder.ticket} filled+closed before next scan | ${missedResult} | P&L: $${missedPnl.toFixed(2)}`,
-          );
-          today.trades++;
-          if (missedResult === "LOSS") {
-            today.losses++;
-            state.consecLosses++;
+        // Order gone from mt5Orders AND no matching open position.
+        // Could be: (a) genuinely cancelled, or (b) filled+SL hit faster than heartbeat.
+        // Primary: query MT5 deal history for the exact order ticket.
+        // Fallback: infer from balance change if history call fails.
+        const orderTicket = String(state.pendingOrder.ticket);
+        const since = String(
+          (state.pendingOrder.placedAt ?? Math.floor(Date.now() / 1000) - 120) - 10,
+        );
+        let missedHandled = false;
+
+        try {
+          const dealsResp = await sendMT5({ action: "get_recent_deals", since });
+          if (dealsResp?.ok && Array.isArray(dealsResp.deals)) {
+            // Find the entry deal where DEAL_ORDER matches our pending order ticket
+            const entryDeal = dealsResp.deals.find(
+              (d) => String(d.order) === orderTicket && d.entry === "in",
+            );
+            if (entryDeal) {
+              // Order filled — find the corresponding close deal via position ID
+              const posId = String(entryDeal.position);
+              const exitDeal = dealsResp.deals.find(
+                (d) => String(d.position) === posId && d.entry === "out",
+              );
+              if (exitDeal) {
+                // Full fill+close cycle confirmed via deal history
+                const missedPnl = exitDeal.profit;
+                const missedResult = missedPnl > 1 ? "WIN" : missedPnl < -1 ? "LOSS" : "BE";
+                log(
+                  `⚠️ Heartbeat gap: order #${orderTicket} filled+closed (deal history) | ${missedResult} | P&L: $${missedPnl.toFixed(2)}`,
+                );
+                today.trades++;
+                if (missedResult === "LOSS") {
+                  today.losses++;
+                  state.consecLosses++;
+                } else {
+                  state.consecLosses = 0;
+                }
+                if (mt5Balance > state.peakBal) {
+                  state.peakBal = mt5Balance;
+                  state.peakBalDate = ds;
+                }
+                notify(
+                  `⚠️ *Missed Trade* | ${missedResult} | P&L: $${missedPnl >= 0 ? "+" : ""}${missedPnl.toFixed(2)}\n` +
+                    `Order #${orderTicket} filled+closed between heartbeats\n` +
+                    `Trades today: ${today.trades} | Losses today: ${today.losses}`,
+                );
+              } else {
+                log(
+                  `⚠️ Order #${orderTicket} entry deal found but no exit — treating as cancelled`,
+                );
+              }
+              missedHandled = true;
+            } else {
+              log(
+                `❌ Pending order #${orderTicket} cancelled or expired (confirmed via deal history)`,
+              );
+              missedHandled = true;
+            }
+          }
+        } catch (e) {
+          log(`⚠️ Deal history lookup failed: ${e.message} — falling back to balance check`);
+        }
+
+        // Fallback: if MT5 history call failed, infer from balance change
+        if (!missedHandled) {
+          const balBefore = state.pendingOrder.balanceBefore ?? state.balance;
+          const missedPnl = mt5Balance - balBefore;
+          if (Math.abs(missedPnl) > 1) {
+            const missedResult = missedPnl > 0 ? "WIN" : "LOSS";
+            log(
+              `⚠️ Heartbeat gap (balance fallback): order #${orderTicket} | ${missedResult} | P&L: ~$${missedPnl.toFixed(2)}`,
+            );
+            today.trades++;
+            if (missedResult === "LOSS") {
+              today.losses++;
+              state.consecLosses++;
+            } else {
+              state.consecLosses = 0;
+            }
+            if (mt5Balance > state.peakBal) {
+              state.peakBal = mt5Balance;
+              state.peakBalDate = ds;
+            }
+            notify(
+              `⚠️ *Missed Trade (est.)* | ${missedResult} | P&L: ~$${missedPnl >= 0 ? "+" : ""}${missedPnl.toFixed(2)}\n` +
+                `Order #${orderTicket} (balance inference — deal history unavailable)\n` +
+                `Trades today: ${today.trades} | Losses today: ${today.losses}`,
+            );
           } else {
-            state.consecLosses = 0;
+            log(`❌ Pending order #${orderTicket} cancelled or expired (no balance change)`);
           }
-          // Update peak/DD
-          if (mt5Balance > state.peakBal) {
-            state.peakBal = mt5Balance;
-            state.peakBalDate = ds;
-          }
-          notify(
-            `⚠️ *Missed Trade Detected* | ${missedResult} | P&L: $${missedPnl >= 0 ? "+" : ""}${missedPnl.toFixed(2)}\n` +
-              `Order #${state.pendingOrder.ticket} filled+closed between heartbeats\n` +
-              `Trades today: ${today.trades} | Losses today: ${today.losses}`,
-          );
-        } else {
-          log(
-            `❌ Pending order #${state.pendingOrder.ticket} cancelled or expired (no balance change)`,
-          );
         }
       }
       state.pendingOrder = null;
@@ -1708,7 +1767,8 @@ async function _heartbeat() {
     zoneTop: poi.top,
     zoneBottom: poi.bottom,
     setupBar: bar.t,
-    balanceBefore: mt5Balance, // snapshot so we can detect fast fill+close between heartbeats
+    balanceBefore: mt5Balance, // fallback: detect fill+close via balance change
+    placedAt: Math.floor(Date.now() / 1000), // unix ts — used to query MT5 deal history
   };
 
   const rrRatio = (Math.abs(tp - limitPrice) / (cappedSLPips * CONFIG.pipSize)).toFixed(1);

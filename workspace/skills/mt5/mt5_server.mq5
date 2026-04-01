@@ -281,6 +281,47 @@ string ProcessCommand(string req)
       return "{\"ok\":false,\"retcode\":" + IntegerToString(res.retcode) + "}";
      }
    
+   if(action == "get_recent_deals")
+     {
+      // Returns all deals (fills + closes) since a given unix timestamp.
+      // Used by live_trader.js to detect trades that filled AND closed between heartbeats.
+      string sinceStr = JsonExtract(req, "since");
+      datetime since  = (sinceStr != "") ? (datetime)StringToInteger(sinceStr)
+                                         : (datetime)(TimeCurrent() - 600); // default: last 10 min
+
+      if(!HistorySelect(since, TimeCurrent() + 1))
+         return "{\"ok\":false,\"msg\":\"HistorySelect failed\"}";
+
+      int total = HistoryDealsTotal();
+      string j = "{\"ok\":true,\"deals\":[";
+      bool first = true;
+      for(int i = 0; i < total; i++)
+        {
+         ulong dk = HistoryDealGetTicket(i);
+         if(dk == 0) continue;
+         long dealType = HistoryDealGetInteger(dk, DEAL_TYPE);
+         if(dealType != DEAL_TYPE_BUY && dealType != DEAL_TYPE_SELL) continue; // skip balance/credit
+         long entryType = HistoryDealGetInteger(dk, DEAL_ENTRY);
+         string entryStr = (entryType == DEAL_ENTRY_IN)    ? "in"
+                         : (entryType == DEAL_ENTRY_OUT)   ? "out"
+                         :                                   "inout";
+         if(!first) j += ",";
+         first = false;
+         j += "{\"ticket\":"  + IntegerToString(dk)
+            + ",\"order\":"   + IntegerToString(HistoryDealGetInteger(dk, DEAL_ORDER))
+            + ",\"position\":" + IntegerToString(HistoryDealGetInteger(dk, DEAL_POSITION_ID))
+            + ",\"symbol\":\"" + HistoryDealGetString(dk, DEAL_SYMBOL) + "\""
+            + ",\"type\":\""  + (dealType==DEAL_TYPE_BUY?"buy":"sell") + "\""
+            + ",\"entry\":\"" + entryStr + "\""
+            + ",\"volume\":"  + DoubleToString(HistoryDealGetDouble(dk, DEAL_VOLUME), 2)
+            + ",\"price\":"   + DoubleToString(HistoryDealGetDouble(dk, DEAL_PRICE),  5)
+            + ",\"profit\":"  + DoubleToString(HistoryDealGetDouble(dk, DEAL_PROFIT), 2)
+            + ",\"time\":"    + IntegerToString(HistoryDealGetInteger(dk, DEAL_TIME))
+            + "}";
+        }
+      return j + "]}";
+     }
+
    if(action == "dump_history")
      {
       string sym  = JsonExtract(req, "symbol");
