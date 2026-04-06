@@ -16,6 +16,7 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
+import qrcode from "qrcode-terminal";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AUTH_DIR = path.join(__dirname, "../../data/wa_auth");
@@ -38,7 +39,6 @@ async function main() {
   const sock = makeWASocket({
     version,
     auth: state,
-    printQRInTerminal: true,
     logger: pino({ level: "silent" }),
     connectTimeoutMs: 30000,
     defaultQueryTimeoutMs: 20000,
@@ -49,7 +49,11 @@ async function main() {
 
   let sent = false;
 
-  sock.ev.on("connection.update", async ({ connection, lastDisconnect }) => {
+  sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
+    if (qr) {
+      console.log("\n📱 Scan this QR code with WhatsApp (Linked Devices → Link a Device):\n");
+      qrcode.generate(qr, { small: true });
+    }
     if (connection === "open" && !sent) {
       sent = true;
       try {
