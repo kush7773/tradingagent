@@ -128,6 +128,7 @@ workspace/data/XAUUSD_M15_*.csv
 workspace/data/DAT_ASCII_*.csv
 
 # Trading bot runtime data (VPS-only, never commit)
+workspace/data/wa_auth/
 workspace/data/live_state.json
 workspace/data/live_trader.log
 workspace/data/heartbeat_running.lock

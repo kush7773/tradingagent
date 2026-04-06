@@ -20,6 +20,7 @@
  *   workspace/data/live_trader.log  — activity log (appended)
  */
 
+import { spawn } from "child_process";
 import fs from "fs";
 import https from "https";
 import path from "path";
@@ -80,16 +81,16 @@ const SECRETS_FILE = path.join(DATA_DIR, "secrets.json"); // API keys
 
 // Load API keys from secrets.json
 let ANTHROPIC_API_KEY = "";
-let WA_PHONE = ""; // E.164 format e.g. +919876543210
-let WA_APIKEY = ""; // from callmebot.com — free WhatsApp API
+let WA_NUMBER = ""; // WhatsApp number in E.164 format e.g. +919876543210
 try {
   const secrets = JSON.parse(fs.readFileSync(SECRETS_FILE, "utf8"));
   ANTHROPIC_API_KEY = secrets.ANTHROPIC_API_KEY || "";
-  WA_PHONE = secrets.WA_PHONE || "";
-  WA_APIKEY = secrets.WA_APIKEY || "";
+  WA_NUMBER = secrets.WA_NUMBER || "";
 } catch {
   /* no secrets file — Claude confirmation will be skipped */
 }
+
+const WA_SCRIPT = path.join(__dirname, "whatsapp_notify.js");
 
 // Merge any Claude-approved CONFIG overrides from live_config.json
 try {
@@ -283,24 +284,14 @@ function notify(msg) {
   tgReq.write(body);
   tgReq.end();
 
-  // ── WhatsApp backup via CallMeBot (set WA_PHONE + WA_APIKEY in secrets.json) ──
-  if (WA_PHONE && WA_APIKEY) {
-    // Strip Telegram markdown, collapse newlines to " | " for WhatsApp readability
-    const waText = encodeURIComponent(
-      msg.replace(/[*_`]/g, "").replace(/\n+/g, " | ").slice(0, 1600),
-    );
-    const waReq = https.request(
-      {
-        hostname: "api.callmebot.com",
-        path: `/whatsapp.php?phone=${WA_PHONE}&text=${waText}&apikey=${WA_APIKEY}`,
-        method: "GET",
-      },
-      (res) => {
-        res.resume();
-      },
-    );
-    waReq.on("error", () => {});
-    waReq.end();
+  // ── WhatsApp backup via Baileys (set WA_NUMBER in secrets.json) ──────────
+  if (WA_NUMBER) {
+    const waMsg = msg.replace(/[*_`]/g, "").replace(/\n+/g, " | ").slice(0, 1600);
+    const child = spawn(process.execPath, [WA_SCRIPT, WA_NUMBER, waMsg], {
+      detached: true,
+      stdio: "ignore",
+    });
+    child.unref(); // don't block the heartbeat
   }
 }
 
