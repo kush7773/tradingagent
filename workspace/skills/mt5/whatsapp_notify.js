@@ -32,7 +32,7 @@ if (!phone || !message) {
 // Convert +91XXXXXXXXXX → 91XXXXXXXXXX@s.whatsapp.net
 const jid = phone.replace(/\D/g, "") + "@s.whatsapp.net";
 
-async function main() {
+async function connect() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   const { version } = await fetchLatestBaileysVersion();
 
@@ -40,49 +40,78 @@ async function main() {
     version,
     auth: state,
     logger: pino({ level: "silent" }),
-    connectTimeoutMs: 30000,
-    defaultQueryTimeoutMs: 20000,
+    connectTimeoutMs: 60000,
+    defaultQueryTimeoutMs: 30000,
     markOnlineOnConnect: false,
+    browser: ["OpenClaw Bot", "Chrome", "1.0.0"],
   });
 
   sock.ev.on("creds.update", saveCreds);
 
-  let sent = false;
+  return new Promise((resolve, reject) => {
+    let sent = false;
+    let reconnecting = false;
 
-  sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr }) => {
-    if (qr) {
-      console.log("\n📱 Scan this QR code with WhatsApp (Linked Devices → Link a Device):\n");
-      qrcode.generate(qr, { small: true });
-    }
-    if (connection === "open" && !sent) {
-      sent = true;
-      try {
-        await sock.sendMessage(jid, { text: message });
-        console.log("✅ WhatsApp sent");
-      } catch (e) {
-        console.error("❌ Send failed:", e.message);
+    sock.ev.on("connection.update", async ({ connection, lastDisconnect, qr, isNewLogin }) => {
+      if (qr) {
+        console.log("\n📱 Scan this QR code with WhatsApp (Linked Devices → Link a Device):\n");
+        qrcode.generate(qr, { small: true });
+        console.log("\nWaiting for scan...");
       }
-      setTimeout(() => process.exit(0), 2000);
-    }
 
-    if (connection === "close") {
-      const code = lastDisconnect?.error?.output?.statusCode;
-      if (code === DisconnectReason.loggedOut) {
-        console.error("❌ WhatsApp session expired — delete wa_auth/ and re-scan QR");
-        process.exit(1);
+      if (isNewLogin) {
+        console.log("✅ QR scanned — completing login...");
       }
-      if (sent) process.exit(0);
-    }
+
+      if (connection === "open" && !sent) {
+        sent = true;
+        console.log("🔗 Connected to WhatsApp");
+        try {
+          await sock.sendMessage(jid, { text: message });
+          console.log("✅ WhatsApp sent");
+        } catch (e) {
+          console.error("❌ Send failed:", e.message);
+        }
+        setTimeout(() => {
+          sock.end();
+          resolve();
+        }, 2000);
+      }
+
+      if (connection === "close") {
+        const code = lastDisconnect?.error?.output?.statusCode;
+        console.log(`🔄 Connection closed (code ${code})`);
+
+        if (code === DisconnectReason.loggedOut) {
+          reject(new Error("WhatsApp logged out — delete wa_auth/ folder and re-run to re-scan"));
+          return;
+        }
+
+        // After QR scan WhatsApp often drops and reconnects once — allow one reconnect
+        if (!sent && !reconnecting && code !== DisconnectReason.timedOut) {
+          reconnecting = true;
+          console.log("🔄 Reconnecting after scan...");
+          connect().then(resolve).catch(reject);
+        } else if (!sent) {
+          reject(new Error("WhatsApp connection failed"));
+        }
+      }
+    });
   });
-
-  // Safety exit after 60s (covers QR scan + send time)
-  setTimeout(() => {
-    if (!sent) console.error("⏱ WhatsApp timeout — no connection");
-    process.exit(sent ? 0 : 1);
-  }, 60000);
 }
 
-main().catch((e) => {
-  console.error("WhatsApp error:", e.message);
+// Safety exit after 120s
+const safetyTimer = setTimeout(() => {
+  console.error("⏱ WhatsApp timeout — took too long");
   process.exit(1);
-});
+}, 120000);
+
+connect()
+  .then(() => {
+    clearTimeout(safetyTimer);
+    process.exit(0);
+  })
+  .catch((e) => {
+    console.error("❌", e.message);
+    process.exit(1);
+  });
