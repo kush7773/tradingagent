@@ -340,27 +340,10 @@ async function executeAction(intent, action, context) {
   return null;
 }
 
-// ── Main loop ─────────────────────────────────────────────────────────────────
-async function main() {
-  const offsetData = loadJSON(OFFSET_FILE, { offset: 0 });
-  let offset = offsetData.offset;
-
-  let updatesResult;
-  try {
-    updatesResult = await telegramRequest("getUpdates", {
-      offset,
-      timeout: 5,
-      allowed_updates: ["message", "callback_query"],
-    });
-  } catch (err) {
-    console.error("Telegram getUpdates failed:", err.message);
-    return;
-  }
-
-  if (!updatesResult.ok || !updatesResult.result?.length) return;
-
-  // Fetch MT5 context once (only if there are message updates)
-  const hasMessages = updatesResult.result.some((u) => u.message);
+// ── Process one batch of updates ──────────────────────────────────────────────
+async function processUpdates(updates) {
+  // Fetch MT5 context once if there are any regular messages
+  const hasMessages = updates.some((u) => u.message);
   const mt5 = hasMessages ? await getMT5Status() : null;
   const state = hasMessages ? loadJSON(STATE_FILE, {}) : null;
   const context = hasMessages
@@ -373,9 +356,7 @@ async function main() {
       }
     : null;
 
-  for (const update of updatesResult.result) {
-    offset = update.update_id + 1;
-
+  for (const update of updates) {
     // ── Inline button callbacks (lesson approve / discard) ──────────────────
     const cb = update.callback_query;
     if (cb && String(cb.message?.chat?.id) === CHAT_ID) {
@@ -432,6 +413,41 @@ async function main() {
 
     await sendTelegram(finalReply);
     console.log(`💬 Replied: ${finalReply.slice(0, 80)}...`);
+  }
+}
+
+// ── Main: long-poll loop for ~55 s then exit (Task Scheduler re-launches every 1 min) ──
+async function main() {
+  const offsetData = loadJSON(OFFSET_FILE, { offset: 0 });
+  let offset = offsetData.offset;
+
+  const deadline = Date.now() + 55_000; // exit before next scheduled instance
+
+  while (Date.now() < deadline) {
+    // Long-poll: Telegram holds the connection open until a message arrives or timeout fires
+    const remaining = Math.max(1, Math.floor((deadline - Date.now()) / 1000));
+    const pollTimeout = Math.min(25, remaining); // max 25 s per Telegram guidelines
+
+    let updatesResult;
+    try {
+      updatesResult = await telegramRequest("getUpdates", {
+        offset,
+        timeout: pollTimeout,
+        allowed_updates: ["message", "callback_query"],
+      });
+    } catch (err) {
+      console.error("Telegram getUpdates failed:", err.message);
+      break;
+    }
+
+    if (!updatesResult.ok) break;
+
+    if (updatesResult.result?.length) {
+      // Advance offset first so a crash doesn't re-process the same update
+      offset = updatesResult.result[updatesResult.result.length - 1].update_id + 1;
+      saveJSON(OFFSET_FILE, { offset });
+      await processUpdates(updatesResult.result);
+    }
   }
 
   saveJSON(OFFSET_FILE, { offset });
