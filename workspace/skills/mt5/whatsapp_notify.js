@@ -29,8 +29,9 @@ if (!phone || !message) {
   process.exit(1);
 }
 
-// Convert +91XXXXXXXXXX → 91XXXXXXXXXX@s.whatsapp.net
-const jid = phone.replace(/\D/g, "") + "@s.whatsapp.net";
+// If second arg looks like a group JID (contains @g.us) use it directly,
+// otherwise treat as phone number → 91XXXXXXXXXX@s.whatsapp.net
+const jid = phone.includes("@g.us") ? phone : phone.replace(/\D/g, "") + "@s.whatsapp.net";
 
 async function connect() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);

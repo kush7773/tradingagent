@@ -81,11 +81,11 @@ const SECRETS_FILE = path.join(DATA_DIR, "secrets.json"); // API keys
 
 // Load API keys from secrets.json
 let ANTHROPIC_API_KEY = "";
-let WA_NUMBER = ""; // WhatsApp number in E.164 format e.g. +919876543210
+let WA_TARGET = ""; // group JID (WA_GROUP_JID) takes priority over WA_NUMBER
 try {
   const secrets = JSON.parse(fs.readFileSync(SECRETS_FILE, "utf8"));
   ANTHROPIC_API_KEY = secrets.ANTHROPIC_API_KEY || "";
-  WA_NUMBER = secrets.WA_NUMBER || "";
+  WA_TARGET = secrets.WA_GROUP_JID || secrets.WA_NUMBER || "";
 } catch {
   /* no secrets file — Claude confirmation will be skipped */
 }
@@ -284,10 +284,10 @@ function notify(msg) {
   tgReq.write(body);
   tgReq.end();
 
-  // ── WhatsApp backup via Baileys (set WA_NUMBER in secrets.json) ──────────
-  if (WA_NUMBER) {
+  // ── WhatsApp backup via Baileys (set WA_GROUP_JID or WA_NUMBER in secrets.json) ──
+  if (WA_TARGET) {
     const waMsg = msg.replace(/[*_`]/g, "").replace(/\n+/g, " | ").slice(0, 1600);
-    const child = spawn(process.execPath, [WA_SCRIPT, WA_NUMBER, waMsg], {
+    const child = spawn(process.execPath, [WA_SCRIPT, WA_TARGET, waMsg], {
       detached: true,
       stdio: "ignore",
     });
