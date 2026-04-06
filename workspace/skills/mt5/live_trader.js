@@ -20,7 +20,6 @@
  *   workspace/data/live_trader.log  — activity log (appended)
  */
 
-import { execFileSync } from "child_process";
 import fs from "fs";
 import https from "https";
 import path from "path";
@@ -259,18 +258,26 @@ async function closeTrade(ticket) {
   return r.ok;
 }
 
-const TELEGRAM_SCRIPT = path.join(__dirname, "../telegram/telegram_notify.js");
 const TG_BOT_TOKEN = "8061191257:AAE32UIlpj_R76WjvQVpIZgPzTDN1NiNCZI";
 const TG_CHAT_ID = "1098155402";
 
 function notify(msg) {
-  // Fire-and-forget — Telegram errors must never crash the trader
-  // Uses execFileSync (no shell) to avoid shell injection from $ signs, backticks, etc.
-  try {
-    execFileSync(process.execPath, [TELEGRAM_SCRIPT, msg], { timeout: 8000 });
-  } catch {
-    /* silently ignore */
-  }
+  // Fire-and-forget direct HTTPS call — no child process spawn, no blocking
+  const body = JSON.stringify({ chat_id: TG_CHAT_ID, text: msg, parse_mode: "Markdown" });
+  const req = https.request(
+    {
+      hostname: "api.telegram.org",
+      path: `/bot${TG_BOT_TOKEN}/sendMessage`,
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+    },
+    (res) => {
+      res.resume();
+    }, // drain response, ignore body
+  );
+  req.on("error", () => {}); // silently ignore network errors
+  req.write(body);
+  req.end();
 }
 
 /** Send a Telegram message with Approve / Discard inline buttons for lesson review. */
