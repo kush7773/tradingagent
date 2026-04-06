@@ -66,16 +66,18 @@ async function connect() {
       if (connection === "open" && !sent) {
         sent = true;
         console.log("🔗 Connected to WhatsApp");
+        console.log(`📤 Sending to JID: ${jid}`);
         try {
-          await sock.sendMessage(jid, { text: message });
-          console.log("✅ WhatsApp sent");
+          const result = await sock.sendMessage(jid, { text: message });
+          console.log("✅ WhatsApp queued — msg id:", result?.key?.id);
         } catch (e) {
           console.error("❌ Send failed:", e.message);
         }
+        // Wait 6s for server to ACK before closing connection
         setTimeout(() => {
           sock.end();
           resolve();
-        }, 2000);
+        }, 6000);
       }
 
       if (connection === "close") {
