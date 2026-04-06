@@ -78,11 +78,15 @@ const LESSONS_PENDING_FILE = path.join(DATA_DIR, "trading_lessons_pending.md"); 
 const TG_OFFSET_FILE = path.join(DATA_DIR, "tg_offset.json"); // Telegram polling offset
 const SECRETS_FILE = path.join(DATA_DIR, "secrets.json"); // API keys
 
-// Load Anthropic API key from secrets.json
+// Load API keys from secrets.json
 let ANTHROPIC_API_KEY = "";
+let WA_PHONE = ""; // E.164 format e.g. +919876543210
+let WA_APIKEY = ""; // from callmebot.com — free WhatsApp API
 try {
   const secrets = JSON.parse(fs.readFileSync(SECRETS_FILE, "utf8"));
   ANTHROPIC_API_KEY = secrets.ANTHROPIC_API_KEY || "";
+  WA_PHONE = secrets.WA_PHONE || "";
+  WA_APIKEY = secrets.WA_APIKEY || "";
 } catch {
   /* no secrets file — Claude confirmation will be skipped */
 }
@@ -262,9 +266,9 @@ const TG_BOT_TOKEN = "8061191257:AAE32UIlpj_R76WjvQVpIZgPzTDN1NiNCZI";
 const TG_CHAT_ID = "1098155402";
 
 function notify(msg) {
-  // Fire-and-forget direct HTTPS call — no child process spawn, no blocking
+  // ── Telegram ──────────────────────────────────────────────────────────────
   const body = JSON.stringify({ chat_id: TG_CHAT_ID, text: msg, parse_mode: "Markdown" });
-  const req = https.request(
+  const tgReq = https.request(
     {
       hostname: "api.telegram.org",
       path: `/bot${TG_BOT_TOKEN}/sendMessage`,
@@ -273,11 +277,31 @@ function notify(msg) {
     },
     (res) => {
       res.resume();
-    }, // drain response, ignore body
+    },
   );
-  req.on("error", () => {}); // silently ignore network errors
-  req.write(body);
-  req.end();
+  tgReq.on("error", () => {});
+  tgReq.write(body);
+  tgReq.end();
+
+  // ── WhatsApp backup via CallMeBot (set WA_PHONE + WA_APIKEY in secrets.json) ──
+  if (WA_PHONE && WA_APIKEY) {
+    // Strip Telegram markdown, collapse newlines to " | " for WhatsApp readability
+    const waText = encodeURIComponent(
+      msg.replace(/[*_`]/g, "").replace(/\n+/g, " | ").slice(0, 1600),
+    );
+    const waReq = https.request(
+      {
+        hostname: "api.callmebot.com",
+        path: `/whatsapp.php?phone=${WA_PHONE}&text=${waText}&apikey=${WA_APIKEY}`,
+        method: "GET",
+      },
+      (res) => {
+        res.resume();
+      },
+    );
+    waReq.on("error", () => {});
+    waReq.end();
+  }
 }
 
 /** Send a Telegram message with Approve / Discard inline buttons for lesson review. */
