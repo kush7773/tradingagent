@@ -59,7 +59,7 @@ node C:\openclaw\workspace\skills\mt5\mt5_client.js close_trade --ticket 1234567
 Shows the full bot state — peakBal, DD%, today's trades/losses, consecLosses, kill switch status.
 
 ```bash
-node -e "const fs=require('fs'); const s=JSON.parse(fs.readFileSync('C:\\\\openclaw\\\\workspace\\\\data\\\\live_state.json','utf8')); const today=s.dailyStats?.[new Date().toISOString().slice(0,10)]||{}; console.log(JSON.stringify({peakBal:s.peakBal,peakBalDate:s.peakBalDate,accountKilled:s.accountKilled,monthKilled:s.monthKilled,consecLosses:s.consecLosses,openTrade:s.openTrade||null,pendingOrder:s.pendingOrder||null,tradesToday:today.trades||0,lossesToday:today.losses||0},null,2));"
+node -e "const fs=require('fs'); const s=JSON.parse(fs.readFileSync('C:\\\\openclaw\\\\workspace\\\\data\\\\live_state.json','utf8')); const today=s.daily?.[new Date().toISOString().slice(0,10)]||{}; console.log(JSON.stringify({peakBal:s.peakBal,peakBalDate:s.peakBalDate,maxDD:s.maxDD||0,accountKilled:s.accountKilled,monthKilled:s.monthKilled,consecLosses:s.consecLosses,openTrade:s.openTrade||null,pendingOrder:s.pendingOrder||null,tradesToday:today.trades||0,lossesToday:today.losses||0},null,2));"
 ```
 
 ### `recent_trades`
