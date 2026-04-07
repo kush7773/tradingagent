@@ -1721,13 +1721,15 @@ async function _heartbeat() {
     return;
   }
 
-  // Pre-scan: log the setup but don't place the order — trading starts at 12:30 IST
+  // Pre-scan: log the setup but don't place the order
   if (isPrescan) {
-    log(`🔭 [PRE-SCAN] Setup identified — order will be placed at 12:30 IST`);
+    const nowIST2 = getISTMinutes(Math.floor(Date.now() / 1000));
+    const nextOpen = nowIST2 < 750 ? "12:30 PM IST (London)" : "5:30 PM IST (New York)";
+    log(`🔭 [PRE-SCAN] Setup identified — order will be placed at ${nextOpen}`);
     notify(
       `🔭 *Pre-Scan Setup* | ${bias.toUpperCase()} ${CONFIG.symbol}\n` +
         `Zone: ${zoneLabel} | Entry: ${limitPrice.toFixed(2)} | SL: ${sl.toFixed(2)} | TP: ${tp.toFixed(2)}\n` +
-        `⏰ Trading opens at 12:30 IST`,
+        `⏰ Trading opens at ${nextOpen}`,
     );
     saveState({ ...state, mitigated: [...mitigated] });
     return;
