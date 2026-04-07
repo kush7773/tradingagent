@@ -50,7 +50,7 @@ const CONFIG = {
   startingBalance: 10000,
   riskPercent: 0.0075, // 0.75% per trade = $75
   maxDailyLosses: 2, // stop day after 2 SL hits (mirrors STOP_AFTER_2_DAILY_SL backtest variant)
-  maxTradesPerDay: 2, // max entries per day
+  maxTradesPerDay: 99, // unlimited — only daily SL count stops the day (2 losses = stop)
   maxAccountDrawdownPct: 25, // halt if balance drops 25% from peak (allow bad months to recover)
   maxMonthlyLossPct: 20, // halt for rest of month if balance drops 20% from month-start
   minDisplacementPips: 10, // OB impulse candle must be >= this many pips
@@ -62,8 +62,8 @@ const CONFIG = {
   largeZoneSL: 40, // pips SL if zone >= 40 pips
   largeZoneLot: 0.05,
   largeZoneTP: 120, // pips fallback TP (1:3 RR)
-  breakevenAt: 2, // move SL to entry when profit reaches 2× SL distance
-  dynamicTPMinRR: 3.0, // minimum RR for dynamic TP zone to be accepted (raised with 1:5 RR)
+  breakevenAt: 1.5, // move SL to entry at 1.5× SL distance — optimal from backtest (BE1_5)
+  dynamicTPMinRR: 2.5, // minimum RR for dynamic TP zone — optimal from backtest (LOWER_RR_MIN)
   warmupBars: 100, // bars before first trade (need enough to build EMA, swings)
   h4BarsNeeded: 16, // M15 bars per H4 candle
   h1BarsNeeded: 4, // M15 bars per H1 candle
