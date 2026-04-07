@@ -1395,6 +1395,7 @@ async function _heartbeat() {
                     `Order #${orderTicket} filled+closed between heartbeats\n` +
                     `Trades today: ${today.trades} | Losses today: ${today.losses}`,
                 );
+                saveState({ ...state, mitigated: [...mitigated] });
               } else {
                 log(
                   `⚠️ Order #${orderTicket} entry deal found but no exit — treating as cancelled`,
@@ -1437,6 +1438,7 @@ async function _heartbeat() {
                 `Order #${orderTicket} (balance inference — deal history unavailable)\n` +
                 `Trades today: ${today.trades} | Losses today: ${today.losses}`,
             );
+            saveState({ ...state, mitigated: [...mitigated] });
           } else {
             log(`❌ Pending order #${orderTicket} cancelled or expired (no balance change)`);
           }
