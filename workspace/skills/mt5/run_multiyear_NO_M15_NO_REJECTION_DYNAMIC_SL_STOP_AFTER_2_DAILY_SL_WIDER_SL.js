@@ -32,7 +32,7 @@ import {
   runBacktest,
   writeExcelCSV,
   CONFIG,
-} from "./backtest_v2_NO_M15_NO_REJECTION_DYNAMIC_SL_STOP_AFTER_2_DAILY_SL_WIDER_SL_WIDER_SL.js";
+} from "./backtest_v2_NO_M15_NO_REJECTION_DYNAMIC_SL_STOP_AFTER_2_DAILY_SL_WIDER_SL.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, "../../data");
